@@ -82,9 +82,48 @@ LIMITS = {
         max_corner_jump=0.05,
     ),
 }
+# The "heat" profile (19_heat_cycle.py): the box of the REAL arm in both modes, and the speeds the digital twin team asked for
+# (lin 0.25 m/s, cap 0.30, accel 0.8, ang 0.45 rad/s). The "real" column above is NOT touched: no other script gets faster. A script chooses
+# the profile by calling use_profile("heat") before it builds its argument defaults; nothing else changes unless a script asks.
+LIMITS["heat"] = dict(
+    bounds_min=np.array([0.30, -0.38, 0.10]),
+    bounds_max=np.array([0.54, 0.38, 0.55]),
+    lin_speed=0.25,
+    ang_speed=0.45,
+    max_lin_speed=0.30,
+    max_accel=0.80,
+    max_corner_jump=0.30,   # the heat script stops at every waypoint, so no velocity jump is ever commanded
+)
 LIM = LIMITS.get(MODE, LIMITS["sim"])
 BOUNDS_MIN = LIM["bounds_min"]
 BOUNDS_MAX = LIM["bounds_max"]
+
+
+def use_profile(name: str) -> None:
+    """Switch LIM, BOUNDS_MIN and BOUNDS_MAX to LIMITS[name] (for this process only). lab_common reads them at call time."""
+    global LIM, BOUNDS_MIN, BOUNDS_MAX
+    if name not in LIMITS:
+        raise KeyError(f"unknown limits profile '{name}' (have: {', '.join(LIMITS)})")
+    LIM = LIMITS[name]
+    BOUNDS_MIN = LIM["bounds_min"]
+    BOUNDS_MAX = LIM["bounds_max"]
+
+
+# ----------------------------------------------------------------------------
+# Guards of the heat script (19_heat_cycle.py). EVERY number here is a placeholder to be confirmed against Desk (joint limits, the
+# force and speed settings) before the first real run: the script prints this table at the start. Sources: joint speed limits from
+# Franka's robot specification (A1-A4 150 deg/s, A5 and A7 301 deg/s, A6 239 deg/s; libfranka makes them position dependent, so only a
+# fraction is used); joint ranges from models/*.xml; the 0.1 m error clip is the CRISP controller's (limit_error).
+# ----------------------------------------------------------------------------
+HEAT_GUARD = dict(
+    joint_speed_limit=np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26]),   # rad/s, fixed values of the specification
+    speed_fraction=0.70,            # abort-and-hold when |dq| of any joint exceeds this fraction of its limit (3 ticks in a row)
+    joint_lower=np.array([-2.7437, -1.7837, -2.9007, -3.0421, -2.8065, 0.5445, -3.0159]),
+    joint_upper=np.array([2.7437, 1.7837, 2.9007, -0.1518, 2.8065, 4.5169, 3.0159]),
+    range_margin=0.10,              # rad: abort-and-hold when a joint gets closer than this to its range
+    max_lead=0.08,                  # m: abort-and-hold when the hand is further than this from the streamed target (the controller clips at 0.1)
+    payload_kg=None,                # informational: set with --payload-kg, must also be set in Desk
+)
 
 SETTLE_S = 3.0      # seconds to wait after each waypoint before measuring
 PUBLISH_HZ = 50.0   # how fast scripts stream targets (crisp_py publishes at 50 Hz)
