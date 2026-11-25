@@ -11,7 +11,7 @@
 #   ./fr3 vr [mode] [--pos S --rot S ...]     Quest 2 teleop: ROS-TCP endpoint + vr_* tools inside the running stack
 #   ./fr3 scale [mode] --pos S --rot S        change the VR scales while ./fr3 vr runs
 #   ./fr3 setk [mode] <k_pos> <k_rot>         set the Cartesian stiffness live (no restart)
-#   ./fr3 rec [mode] NAME SECONDS             record the 1 kHz controller introspection stream to data/logs
+#   ./fr3 rec [mode] NAME SECONDS [--period S] [--mean]   record the controller introspection stream (1 kHz; --period S = one row every S s) to data/logs
 #   ./fr3 cmp NAME [--tag T] [--steps]        compare the latest sim and real log of a test (offline, no stack needed)
 #   ./fr3 cmp-all                             the same for the whole standard test set
 #   ./fr3 bundle                              pack the image + compose.yaml + fr3 into dist/ to copy to another machine (INSTALL.md inside = docs/GUIDE.md)

@@ -1,6 +1,8 @@
 """Column names and the introspection tap shared by `./fr3 rec` (tools/rec_introspection.py) and the `--log` logger (lab_common.Logger).
 
-Both write the same names for the same values, so a `--log` file and a `rec` file of the same test can be laid side by side:
+Both write the same names for the same values, so a `--log` file and a `rec` file of the same test can be laid side by side. Exception (since 2026-11-25):
+`rec` writes its columns in a fixed ORDER (t, q/dq/tau_meas per joint, x,y,z, des_x.., ex.., roll,pitch,yaw relative to hand-down, ...) and names the
+TCP position x,y,z / des_x,des_y,des_z instead of pos_x.. / tgt_pos_x..: see the docstring of tools/rec_introspection.py. The `--log` files keep the names below.
   qN, dqN        measured position [rad] and speed [rad/s] of joint N (1 to 7)
   tau_measN      REPORTED torque [N m] (real arm: Franka's measured joint torque, gravity included)
   tau_cmdN       COMMANDED torque [N m]: what the controller sent to the hardware
