@@ -77,4 +77,5 @@ print("PASS  kill -9: last line complete" if lines[-1].count(",") == h else "WAR
 E
 
 sleep 1; grep -q "^FAIL" "$LOG" && FAIL=1
+rm -f data/logs/chk_*_intro.csv      # the test files are not kept
 echo; [ $FAIL -eq 0 ] && echo "ALL PASS" || { echo "SOME CHECKS FAILED"; exit 1; }
