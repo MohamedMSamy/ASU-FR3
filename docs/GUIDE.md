@@ -603,6 +603,8 @@ Switch to the Cartesian controller first, with a target at the current pose so n
 
 Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`) or by the lab work (`ksweep_summary.py`, `box_from_points.py`: turns the points of script 07 into safety-box limits). Run any of them with `./fr3 run <name>.py`.
 
+**Sim replay of the real tests** `tools/sim_replay.sh run SUFFIX` (sim stack up; `FR3_SCENE=...` picks the model) replays the 2026-11-19 tests with the real runs' arguments, gains and start poses; `tools/sim_replay.sh compare SUFFIX` prints sim against real per test (`18_sim_vs_real.py`). About 40 minutes for the whole set; `--only NAME ...` for a few.
+
 **Regression tests:** `tools/check_rec.sh` (the recorder, about 1 minute) and `tools/check_heat.sh` (script 19, about 6 minutes). Both need `./fr3 up mujoco`, print PASS or FAIL per check, and delete their own files. Run them after changing `tools/rec_introspection.py` or `scripts/19_heat_cycle.py`.
 
 ## 5. Settings you can change
