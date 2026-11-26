@@ -2,7 +2,7 @@
 
 A Franka FR3 with the CRISP Cartesian impedance controllers, in one Docker image. You start it, you send targets, you stop it.
 
-Contents: 1 build, 2 `./fr3` commands, 3 the numbered scripts (00 to 19), 4 the other tools, 5 settings you can change, 6 defaults (scene, controllers, gains, model, limits), 7 how to change a default, 8 recording a terminal session, 9 where things end up, 10 if something goes wrong.
+Contents: 1 build, 2 `./fr3` commands, 3 the numbered scripts (00 to 20), 4 the other tools, 5 settings you can change, 6 defaults (scene, controllers, gains, model, limits), 7 how to change a default, 8 recording a terminal session, 9 where things end up, 10 if something goes wrong.
 
 ## 1. Build it (once, about an hour the first time)
 
@@ -39,7 +39,7 @@ Notation: `[mode]` is optional and is one of `sim` (the simulated arm in MuJoCo,
 | `./fr3 gripper [mode] [open\|close\|toggle\|move W\|status] [options]` | Franka Hand. No argument = toggle. The default mode is **real**. Options: section 3, script 16                                                                                                                                |
 | `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]` | Quest 2 teleop, section 4                                                                                                                                                                                                     |
 | `./fr3 scale [mode] --pos S --rot S`                                   | changes the VR scales while `./fr3 vr` runs                                                                                                                                                                                   |
-| `./fr3 rec [mode] NAME SECONDS [--period S] [--mean]`                  | records the controller's 1 kHz stream (torques, errors, joint states, missed cycles) to `data/logs/NAME_<mode>_<time>_intro.csv`. The file is written while recording, so SECONDS can be as long as the session (a 1-hour recording is about 1.8 GB on disk, no memory), and a killed recording keeps what was written. Start it a second before the test; press Ctrl+C when the test is done (SECONDS is the upper limit). The same columns are in every `--log` file, so a `--log` run and a `rec` run of the same test line up by `stamp`. `rec` is the long capture (1 kHz, press Ctrl+C when done); `--log` is one test. **Slow recording:** `--period S` writes one row every S seconds instead of every millisecond (`./fr3 rec real heat 3600 --period 2`: an hour is then 1800 rows); `--mean` (needs `--period`) makes each row summarise all the 1 kHz samples of its window: `q`, `dq`, `tau_meas`, `tau_cmd` are window means, `cycles_*`, `missed_*`, `rec_*` and the pose are the last value, and the extra columns `tau_rmsN`, `tau_cmd_rmsN` (root mean square of the torque, heating goes with its square), `dq_absmeanN` (mean of |dq|) and `n_samples` are added; `t` is the end of the window. **Column order of a `rec` file:** `t` (seconds), then for each joint N=1..7 `qN`, `dqN`, `tau_measN` (position, speed, reported torque), then `x,y,z` (TCP position, m), `des_x,des_y,des_z` (target position), `ex,ey,ez` (target minus actual, m), `roll,pitch,yaw` (TCP orientation in degrees **relative to the hand pointing straight down**, about the base axes: all 0 when the hand points down, yaw = turn about the vertical), `des_roll,des_pitch,des_yaw` (the same for the target), `e_roll,e_pitch,e_yaw` (orientation error in degrees per axis, same convention as `err_rx/ry/rz_deg` of the `--log` files). After those, unchanged: `stamp`, `tau_cmdN` (commanded torque), `cmd_limitedN` (1 = the command was clipped), `cycles_<controller>` / `missed_<controller>` (control cycles run and missed), `quat_x..w`, `tgt_quat_x..w` (the raw quaternions), and `vr_pos_x..z`, `vr_quat_x..w`, `vr_clutch`, `vr_trigger` (the raw VR hand pose and buttons, only when a headset sent data: use them to see whether the VR input needs smoothing). The `--log` files keep their own column names (`pos_x..z`, `tgt_pos_x..z`, ...)                              |
+| `./fr3 rec [mode] NAME SECONDS [--period S] [--mean]` | records the controller's 1 kHz stream (joint positions, speeds and torques, the pose and its error, missed cycles) to `data/logs/NAME_<mode>_<time>_intro.csv`. It writes while recording, so SECONDS can be as long as the session; Ctrl+C stops it and keeps everything. `--period S` writes one row every S seconds instead of every millisecond; `--mean` (with `--period`) makes each row the mean of its window and adds the heating columns `tau_rmsN`, `tau_cmd_rmsN`, `dq_absmeanN`. Columns come in a fixed order: `t`, then `qN, dqN, tau_measN` for each joint, then `x,y,z`, the target `des_*`, the error `ex..`, and `roll,pitch,yaw` (degrees, relative to the hand pointing straight down), then the rest |
 | `./fr3 cmp NAME [--tag T] [--steps]`                                   | compares the latest sim log and the latest real log named NAME (offline). `--tag` limits it to one phase, `--steps` is for the dead-band `_steps.csv` files. The plot goes to `data/logs/cmp/NAME.png`                        |
 | `./fr3 cmp-all`                                                        | the same for the whole standard set of tests (`GAINS=k600_20 ./fr3 cmp-all` for another gain tag)                                                                                                                             |
 | `./fr3 ctl [mode] [verb ...]`                                          | `ros2 control` inside the container: no verb lists the controllers; `./fr3 ctl switch_controllers --deactivate A --activate B` switches                                                                                       |
@@ -93,6 +93,7 @@ Overview:
 | 17 | `17_sweep_timefit.py` | Time-domain fit of one joint (inertia, damping, friction, delay) |
 | 18 | `18_sim_vs_real.py` | Sim against real: a pass/fail table per test |
 | 19 | `19_heat_cycle.py` | Heat-up runs with pit-stops for temperature readings (the digital twin's two protocols) |
+| 20 | `20_joint_ramp.py` | Friction against speed of one joint (constant-speed ramps, both ways) |
 
 ### 00: Status check (`00_status.py`)
 
@@ -523,54 +524,65 @@ python3 scripts/18_sim_vs_real.py _v2e circle_v0.02_k300_15 gains_n_300_15
 
 ### 19: Heat-up runs with pit-stops (`19_heat_cycle.py`)
 
-For the digital twin's thermal model. It drives the arm hard on a schedule so the motors heat up, and stops at a fixed pose (`POSE_MEASURE`, 0.42 0 0.32 m, hand down) for temperature readings with an IR thermometer. Two ways to use it:
+For the digital twin's thermal model. It moves the arm hard on a schedule so the motors heat up, and every few minutes it brings the hand to one fixed pose (0.42 0 0.32 m, hand down) so you can read the joint temperatures with the IR thermometer and type them in. Two ways to use it: **`--protocol run1` / `run2`** (the twin team's two scenarios) or **`--pattern NAME`** (free runs: circles, figure-8s, the 4-corner loop, or all of them in turn). It homes the arm first. Locking the brakes for the cold baseline and cool-down is Desk, not this script. The script stops and holds the arm if a joint gets too fast, too close to its end, or the hand lags too far behind its target (the numbers are printed at the start; check them against Desk first).
 
-- **`--protocol run1` / `run2`**: the twin team's two scenarios (`FR3_Thermal_Lab_Scenarios.docx`). **Run 1, calibration:** a 9-minute hold at a low-torque pose, an 11-minute hold at a high-torque pose with the wrist pitched 25 degrees, 15 minutes of the 4-corner loop at 0.16 m/s and 15 minutes at 0.26 m/s (the wrist tilts +-25 deg roll and +-15 deg pitch between the corners), with IR cues and pit-stops on the minutes of their recording sheet. **Run 2, validation:** the pick-and-insert triangle (3 waypoints, 4 s dwell at the insertion point) at 0.20 m/s for 24 minutes, a pit-stop every 3 minutes. The phases with the **brakes locked** (cold baseline before run 1, cool-down after) are not done by the script: locking brakes is Desk, with the stack stopped. At the end it prints what to do.
-- **`--pattern NAME`**: free runs. `xy_circle`, `xy_fig8`, `xz_circle`, `yz_fig8`, `twin_A` (the 4-corner loop with wrist tilt) or `mix` (all of them in turn, the default). Each segment lasts a random time between `--seg-min` and `--seg-max` (default 120 to 180 s), then a pit-stop.
-
-**Pit-stops.** The arm goes to `POSE_MEASURE`, holds, and with **`--pit-stop enter` (the default)** holds at least `--pause-s` (15 s), then waits for you: **Enter** continues, **`q` + Enter** stops (the arm keeps holding). Nobody is rushed; the schedule slides by the extra time and the event file says by how much. With **`--pit-stop auto`** it holds exactly `--pause-s` and carries on by itself (the twin team's fixed 3-minute grid). Both are the same command. Enter mode needs the terminal (a closed stdin counts as `q`). Ctrl+C at any moment holds the arm where it is.
-
-**What it logs.** `data/logs/<name>_<mode>_<time>_events.csv`: one row for every phase, leg, IR cue and pit-stop (wall clock, ROS clock, seconds since the start, phase, event, detail), flushed row by row. The ROS-clock column is the one to line up with the `stamp` column of `./fr3 rec`. For the long run record with rec, not `--log` (the logger keeps every row in memory):
+Commands:
 
 ```bash
-./fr3 rec real heat1 4500 --period 1 --mean
+./fr3 run fake 19 --protocol run1 --dry-run --check-reach     # look at the plan first: no robot
+./fr3 run 19 --protocol run1 --time-scale 0.1 --pause-s 3 --pit-stop auto   # sim, 10 times faster
+./fr3 run 19 --pattern mix --segments 2 --seg-min 15 --seg-max 20           # sim, two short segments
+./fr3 run real 19 --protocol run1 --payload-kg 1.2
+./fr3 rec real heat1 4500 --period 1 --mean                   # second terminal: record the whole run
 ```
 
-**Limits and guards.** The script uses its own limits profile `heat` (`config/lab_config.py`, `LIMITS["heat"]`): the box of the real arm in the sim as well, 0.25 m/s (cap 0.30), 0.8 m/s^2, 0.45 rad/s. The `real` limits of every other script are not changed. The guards (`HEAT_GUARD` in `config/lab_config.py`, printed at every start) abort and hold the arm when a joint speed passes 70 % of its limit, a joint comes within 0.10 rad of its range, or the hand is more than 80 mm behind the streamed target (the controller clips at 100 mm). **Check every number in `HEAT_GUARD` against Desk before the first real run.** The payload must be set in Desk (the script cannot); `--payload-kg` only writes it into the event file. On tight curves (the figure-8s) the script lowers the speed so the centripetal acceleration stays under the limit, and says so. The legs stop at every waypoint; the rotation limit (`--ang-speed`) stretches the legs with big wrist turns, so the speed written for a phase is a cap, not the average.
+At a pause the arm holds at the measuring pose, the script asks for the 7 temperatures (j1 to j7, in °C, spaces between, `-` for one you did not read), then Enter continues (Enter alone skips the reading, `q` stops, Ctrl+C holds the arm at any time). The only file it writes is `data/logs/<name>_<mode>_<time>_temps.csv` (your temperatures, with the time of each reading on the same clock as `./fr3 rec`). `--events` also writes a timeline of every move and pause.
 
-The free patterns are drawn with the hand pointing down around (0.42 to 0.44, 0, 0.38) m, high enough and far enough from the base to keep joint 4 away from its folded-elbow limit (measured in the sim: at least 0.34 rad). The reach check estimates optimistically by up to about 0.12 rad on joint 4, so it warns at 0.25 rad.
+| Argument | Default | Meaning |
+|---|---|---|
+| `--protocol run1\|run2` | none | the twin team's scenarios |
+| `--pattern NAME` | `mix` | `xy_circle`, `xy_fig8`, `xz_circle`, `yz_fig8`, `twin_A`, `mix`; wider versions: `xy_ellipse_wide`, `xy_fig8_wide`, `xz_ellipse_tall`, `yz_fig8_wide`, `mix_wide` |
+| `--segments N` | 0 (until `q`) | pattern mode: how many segments (each ends with a pause) |
+| `--seg-min S`, `--seg-max S` | 120, 180 | pattern mode: shortest and longest segment (seconds) |
+| `--pit-stop enter\|auto` | `enter` | `enter`: wait for you (Enter); `auto`: hold exactly `--pause-s` and go on |
+| `--pause-s S` | 15 | seconds at the measuring pose before Enter counts (or the automatic pause) |
+| `--no-home` | off | start from where the arm is. By default the script first homes the arm (a slow joint move to the ready pose, like script 08, skipped if the arm is already there) |
+| `--no-temps` | off | do not ask for the temperatures |
+| `--events` | off | also write the events timeline file |
+| `--profile P` | `heat` | `heat` (0.25 m/s), `heat_hard` (up to 0.45 m/s, 1.2 m/s²), `real` (the slow real caps) |
+| `--lin-speed V`, `--ang-speed W` | 0.25 m/s, 0.45 rad/s | speed of the free patterns |
+| `--accel A` | 0.5 m/s² | acceleration of the moves |
+| `--guard-lead-mm MM` | 80 | stop if the hand lags this far behind the target (10 to 100) |
+| `--time-scale F` | 1.0 | multiplies every schedule time: 0.1 is a rehearsal 10 times faster |
+| `--dry-run` | off | print the plan, no robot; exit code 1 if something is wrong |
+| `--check-reach` | off | with `--dry-run`, inside the image: checks the arm can reach every point and estimates the joint speeds |
+| `--payload-kg W` | none | only written into the events file; set the real weight in Desk |
+| `--name N` | `heat` | name of the output files |
+| `--yes` | off | skip the "are you sure" question on the real arm |
 
-Rehearse first: the dry run prints the schedule and a table of every leg (length, time, peak speed, acceleration, rotation rate), checks every waypoint against the box, and with `--check-reach` (inside the image) runs inverse kinematics along the whole path and estimates the joint speeds and the distance to each joint limit.
+More options (`--k-pos`, `--k-rot`, `--keep-gains`, `--no-guard`, `--guard-speed-fraction`, `--approach-speed`, `--seed`, `--log`) are listed by `./fr3 run 19 --help`.
+
+### 20: Friction against speed of one joint (`20_joint_ramp.py`)
+
+Moves one joint's target at a constant speed, forward and back, at several speeds (0.005 to 0.15 rad/s), and measures the torque the joint needs. The result is the friction-against-speed curve of that joint (static friction, sliding friction, how fast it falls), which the sim's friction law is fitted to. Start from home (08). Use low joint damping so the faster speeds fit under the torque cap: `./fr3 ros2 real param set /joint_impedance_controller nullspace.damping 0.1` (set 0.5 back afterwards). Speeds that would pass the cap are dropped and the script says so; if the torque passes the cap during a ramp it stops and holds. Writes `_ramp.csv` and `_ramp.json`.
+
+Commands:
 
 ```bash
-./fr3 run fake 19 --protocol run1 --dry-run --check-reach
-./fr3 run 19 --protocol run1 --time-scale 0.1 --pause-s 3 --pit-stop auto      # sim: the whole protocol 10 times faster
-./fr3 run 19 --pattern mix --segments 2 --seg-min 15 --seg-max 20
-./fr3 run real 19 --protocol run1 --payload-kg 1.2
+./fr3 run fake 20 --joint 4 --dry-run
+./fr3 run 20 --joint 4 --log ramp_j4
+./fr3 run real 20 --joint 4 --log ramp_j4
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `--protocol run1\|run2` | none | the twin team's scenarios (see above) |
-| `--pattern NAME` | `mix` when no protocol | `xy_circle`, `xy_fig8`, `xz_circle`, `yz_fig8`, `twin_A`, `mix` |
-| `--segments N` | 0 (until `q` or Ctrl+C) | pattern mode: how many segments |
-| `--seg-min S`, `--seg-max S` | 120, 180 | pattern mode: shortest and longest segment (seconds) |
-| `--seed N` | none | pattern mode: seed of the random lengths (same seed, same lengths) |
-| `--pit-stop enter\|auto` | `enter` | wait for Enter after the minimum pause, or hold exactly `--pause-s` |
-| `--pause-s S` | 15 | seconds at `POSE_MEASURE` before Enter counts (or the automatic pause) |
-| `--time-scale F` | 1.0 | multiplies every schedule time (phases, rounds, cues, segments), not the speeds: 0.05 is a rehearsal 20 times faster |
-| `--accel A` | 0.5 m/s^2 | acceleration of the legs (not above `max_accel`, 0.8) |
-| `--approach-speed V` | 0.08 m/s | speed of the approach to the first pose and to the hold poses |
-| `--k-pos K`, `--k-rot K` | 900 N/m, 20 N m/rad | Cartesian stiffness set before the run (900 is the controller's maximum; in the sim the hand lags the target by about 70 mm at 600 and the guard allows 80 mm; at 300 it is far too large). The values before are printed |
-| `--keep-gains` | off | do not change the gains |
-| `--no-guard` | off | measure the guards but do not abort on them: sim only |
-| `--payload-kg W` | none | the weight in the gripper: only recorded |
-| `--name N` | `heat` | name of the events file |
-| `--profile P` | `heat` | limits profile of `lab_config.py` (`real` = the slow real caps) |
-| `--dry-run` | off | print the schedule and the leg table, no robot; exit code 1 if a problem is found |
-| `--check-reach` | off | with `--dry-run`, inside the image: inverse kinematics along the legs |
-| `--lin-speed V`, `--ang-speed W` | 0.25 m/s, 0.45 rad/s | speed caps for the free patterns (the protocols have their own) |
-| `--log NAME` | none | the usual 100 Hz log: keeps every row in memory, not for long runs |
+| `--joint N` | required | joint number 1 to 7 |
+| `--speeds V ...` | 0.005 0.01 0.02 0.04 0.08 0.15 | joint speeds in rad/s (each up to 0.3) |
+| `--travel R` | 0.06 | rad moved at each speed (0.01 to 0.15); it goes to the side with more room |
+| `--side 1\|-1` | automatic | direction of the first move |
+| `--max-torque T` | 3.5 | stop if K·lag passes this (N m, at most 4.5) |
+| `--dry-run` | off | print the plan, do not move |
+| `--log NAME` | `ramp_jN` | name of the output files |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 
 ## 4. The other tools
@@ -591,7 +603,7 @@ Switch to the Cartesian controller first, with a target at the current pose so n
 
 Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`) or by the lab work (`ksweep_summary.py`, `box_from_points.py`: turns the points of script 07 into safety-box limits). Run any of them with `./fr3 run <name>.py`.
 
-**Regression test of the recorder** `tools/check_rec.sh [mode]` (needs a running sim stack, about 1 minute, prints PASS/FAIL per check, exit code 1 if any fails): refused arguments, the column order, the 1 kHz row rate, the `--period` grid, the `--mean` windows and sample counts, `tau_rms >= |mean tau|`, Ctrl+C and kill -9. Run it after any change to `tools/rec_introspection.py`. **Regression test of the heat script** `tools/check_heat.sh [--full]` (needs `./fr3 up mujoco`, about 4 minutes, 8 with `--full`): refused arguments, dry runs with the reach check, enter mode with typed and closed input, the guard trip, run 2 and (with `--full`) run 1 at a 20 times faster schedule. Run it after any change to `scripts/19_heat_cycle.py` or to `LIMITS["heat"]` / `HEAT_GUARD` in `config/lab_config.py`.
+**Regression tests:** `tools/check_rec.sh` (the recorder, about 1 minute) and `tools/check_heat.sh` (script 19, about 6 minutes). Both need `./fr3 up mujoco`, print PASS or FAIL per check, and delete their own files. Run them after changing `tools/rec_introspection.py` or `scripts/19_heat_cycle.py`.
 
 ## 5. Settings you can change
 

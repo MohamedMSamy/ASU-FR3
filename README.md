@@ -17,7 +17,7 @@ Running the CRISP controllers used to mean several repositories, a pixi environm
 
 - **One image, three modes.** `sim` (MuJoCo), `isaac` (controllers only, Isaac Sim exchanges joint states and efforts over ROS topics) and `real` (the physical FR3). The same controllers, gains files and scripts run in all three.
 - **Built for people who just want the controller.** `./fr3 up`, `./fr3 run 01`, `./fr3 down`. No ROS workspace to build, no environment to activate, no launch files to read.
-- **Numbered scripts.** Twenty-one ready-made scripts (`00` status check to `19` heat cycle, plus `08.1`): hold a pose, follow waypoints, trace circles and figure-8s, measure friction dead bands, sweep a joint and fit it, compare sim with real, run timed heat-up protocols with pit-stops for temperature readings, drag the hand in RViz, home the arm. Each documents every argument and prints its own `--help`.
+- **Numbered scripts.** Twenty-two ready-made scripts (`00` status check to `20` joint friction ramps, plus `08.1`): hold a pose, follow waypoints, trace circles and figure-8s, measure friction dead bands, sweep a joint and fit it, compare sim with real, run timed heat-up protocols with pit-stops for temperature readings, drag the hand in RViz, home the arm. Each documents every argument and prints its own `--help`.
 - **Safety by default.** A safety box and speed caps in every script, a checklist and a confirmation before anything touches the real arm, a stack that always leaves the arm holding its pose when a script ends or you press Ctrl+C, and a launch-time guard that refuses a double-counted gravity setup.
 
 ## What was built
