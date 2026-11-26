@@ -1,6 +1,7 @@
 #include "crisp_mujoco_sim/mujoco_simulator.h"
 
 
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <ostream>
@@ -28,6 +29,62 @@ void MuJoCoSimulator::controlCBImplTorque([[maybe_unused]] const mjModel * m, mj
     d->ctrl[act_id[i]] = eff_cmd[i];
   }
   command_mutex.unlock();
+
+  // hybrid friction: the assist force of each joint that has one, rewritten every step (d->qvel is already this step's velocity)
+  for (size_t i = 0; i < fric_on.size(); ++i)
+  {
+    if (!fric_on[i])
+    {
+      continue;
+    }
+    const double v = d->qvel[dof_adr[i]];
+    const double sgn = (v > 0.0) ? 1.0 : ((v < 0.0) ? -1.0 : 0.0);
+    const double r = v / fric_vs[i];
+    d->qfrc_applied[dof_adr[i]] = sgn * (fric_fs[i] - fric_fc[i]) * (1.0 - std::exp(-r * r));
+  }
+}
+
+bool MuJoCoSimulator::buildFriction(const rclcpp::Logger & logger)
+{
+  const size_t n = joint_names.size();
+  fric_on.assign(n, 0);
+  fric_fs.assign(n, 0.0);
+  fric_fc.assign(n, 0.0);
+  fric_vs.assign(n, 1.0);
+  int count = 0;
+  for (size_t i = 0; i < n; ++i)
+  {
+    const std::string key = "friction_" + joint_names[i];
+    const int id = mj_name2id(m, mjOBJ_NUMERIC, key.c_str());
+    if (id < 0)
+    {
+      continue;
+    }
+    const int dof = dof_adr[i];
+    if (m->numeric_size[id] != 2)
+    {
+      RCLCPP_ERROR_STREAM(logger, "<numeric name=\"" << key << "\"> needs data=\"Fc vs\" (2 numbers), it has " << m->numeric_size[id]);
+      return false;
+    }
+    const double fc = m->numeric_data[m->numeric_adr[id]];
+    const double vs = m->numeric_data[m->numeric_adr[id] + 1];
+    const double fs = m->dof_frictionloss[dof];
+    if (!(vs > 0.0) || fc < 0.0 || fc > fs)
+    {
+      RCLCPP_ERROR_STREAM(logger, key << ": needs 0 <= Fc <= frictionloss (" << fs << ") and vs > 0, got Fc " << fc << ", vs " << vs);
+      return false;
+    }
+    fric_on[i] = 1;
+    fric_fs[i] = fs;
+    fric_fc[i] = fc;
+    fric_vs[i] = vs;
+    ++count;
+    RCLCPP_INFO_STREAM(logger, "friction: " << joint_names[i] << " static " << fs << " N m (frictionloss), sliding " << fc << " N m, vs " << vs
+                       << " rad/s, solreffriction " << m->dof_solref[mjNREF * dof] << " " << m->dof_solref[mjNREF * dof + 1]
+                       << ", damping " << m->dof_damping[dof]);
+  }
+  RCLCPP_INFO_STREAM(logger, "friction: hybrid law on " << count << " of " << n << " joints" << (count ? "" : " (none: frictionloss alone, as before)"));
+  return true;
 }
 
 void MuJoCoSimulator::setJointNames(const std::vector<std::string> & names)
@@ -112,6 +169,12 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
   if (!buildMapping(logger))
   {
     RCLCPP_ERROR(logger, "Could not start the simulation: the ros2_control joints do not match the MuJoCo model (see above)");
+    state_mutex.unlock();
+    return 1;
+  }
+  if (!buildFriction(logger))
+  {
+    RCLCPP_ERROR(logger, "Could not start the simulation: friction numerics wrong (see above)");
     state_mutex.unlock();
     return 1;
   }

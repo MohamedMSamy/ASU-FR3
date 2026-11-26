@@ -47,6 +47,15 @@ public:
   void setJointNames(const std::vector<std::string> & names);
   bool buildMapping(const rclcpp::Logger & logger);
 
+  // Hybrid joint friction, per mapped joint (off unless the model has <custom><numeric name="friction_<joint>" data="Fc vs"/>):
+  // the static level Fs is the joint's own frictionloss (MuJoCo's dry-friction constraint: it sticks), and while the joint moves an
+  // assist force +sign(v) (Fs - Fc) (1 - exp(-(v/vs)^2)) lowers the friction towards the sliding level Fc. Viscous friction = the joint damping.
+  std::vector<char> fric_on;
+  std::vector<double> fric_fs;
+  std::vector<double> fric_fc;
+  std::vector<double> fric_vs;
+  bool buildFriction(const rclcpp::Logger & logger);
+
   // Buffers for data exchange with ROS2-control (one entry per ros2_control joint)
   std::vector<double> eff_cmd;
   std::vector<double> pos_state;
