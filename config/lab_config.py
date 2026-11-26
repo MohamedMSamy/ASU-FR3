@@ -94,6 +94,9 @@ LIMITS["heat"] = dict(
     max_accel=0.80,
     max_corner_jump=0.30,   # the heat script stops at every waypoint, so no velocity jump is ever commanded
 )
+# "heat_hard": the same box, but higher caps, for runs that must heat the motors harder. Chosen explicitly (--profile heat_hard); nothing uses it
+# by default. Faster means a longer lag behind the target (about 0.17 s x speed at K 900) and more joint speed: the guards of HEAT_GUARD still apply.
+LIMITS["heat_hard"] = dict(LIMITS["heat"], lin_speed=0.35, ang_speed=0.80, max_lin_speed=0.45, max_accel=1.20, max_corner_jump=0.45)
 LIM = LIMITS.get(MODE, LIMITS["sim"])
 BOUNDS_MIN = LIM["bounds_min"]
 BOUNDS_MAX = LIM["bounds_max"]

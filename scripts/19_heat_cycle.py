@@ -10,15 +10,21 @@ Two ways to use it:
         The phases where the brakes are LOCKED (cold baseline before, cool-down after) are not done by this script: it cannot lock brakes
         (that is Desk, with the stack stopped). It prints what to do at the end.
   --pattern NAME             ad-hoc: xy_circle, xy_fig8, xz_circle, yz_fig8, twin_A (the 4-corner loop with wrist tilt) or mix (all of them in turn).
+        WIDER and harder: xy_ellipse_wide, xy_fig8_wide, xz_ellipse_tall, yz_fig8_wide or mix_wide (they use the full y width and z height of the box);
+        FASTER: --profile heat_hard (cap 0.45 m/s, 1.2 m/s^2) with --lin-speed / --accel / --guard-lead-mm.
         Each segment lasts a random time in [--seg-min, --seg-max] seconds (default 120 to 180), then a pit-stop.
+
+HOMING. By default the script first sends the arm to the ready pose (joint trajectory like 08_home.py, --home-speed, skipped when already there; --no-home skips it).
 
 PIT-STOPS. The arm goes to POSE_MEASURE (0.42, 0, 0.32 m, hand down), holds, and
         --pit-stop enter   (default) holds at least --pause-s (15 s), then waits for YOU: Enter = continue, q + Enter = stop (arm keeps holding).
                            The IR readings are never rushed; the schedule then slides by the extra time (it is logged).
         --pit-stop auto    holds exactly --pause-s seconds and carries on by itself (the twin team's fixed 3-minute grid).
   Enter mode needs the terminal (a closed stdin counts as q). Ctrl+C at any moment stops and holds the arm where it is.
+  TEMPERATURES (enter mode, --no-temps turns it off): at every reading type the 7 joint temperatures j1..j7 [C] and Enter ('-' = not read, Enter alone = skip);
+  stored in data/logs/<name>_<mode>_<time>_temps.csv and in the events file. In run 1's hold phases the question is open until the next cue.
 
-EVERYTHING IS LOGGED to data/logs/<name>_<mode>_<time>_events.csv (wall clock, ROS clock, protocol seconds, phase, event, detail): every phase, leg,
+WITH --events it also writes data/logs/<name>_<mode>_<time>_events.csv (wall clock, ROS clock, protocol seconds, phase, event, detail): every phase, leg,
 IR cue and pit-stop with its start and end. Use the ROS-clock column against the `stamp` column of `./fr3 rec` to line the temperatures up with the data.
 Record the long run with rec, not --log (the logger keeps every row in memory):   ./fr3 rec real heat1 4500 --period 1 --mean
 
@@ -106,9 +112,25 @@ SHAPES = {
     "xy_fig8": ("figure8", "xy", (0.42, 0.00, 0.38), 0.24, 0.12),
     "xz_circle": ("circle", "xz", (0.44, 0.00, 0.38), 0.16, 0.16),     # kept away from the base and low: j4 (folded elbow, lower limit -3.04) came within 0.11 rad of its limit at (0.42, 0, 0.32) / 0.20 in the sim
     "yz_fig8": ("figure8", "yz", (0.42, 0.00, 0.38), 0.30, 0.15),
+    # WIDE versions (use the whole width of the box in y and the height in z; x is only 0.24 m wide, so x stays at <= 0.22 m): longer legs at
+    # the same speed, so longer strokes with harder reversals. Run --dry-run --check-reach first: the reach check warns about joint limits.
+    "xy_ellipse_wide": ("ellipse", "xy", (0.42, 0.00, 0.38), 0.20, 0.70),
+    "xy_fig8_wide": ("figure8", "xy", (0.42, 0.00, 0.38), 0.24, 0.60),
+    "xz_ellipse_tall": ("ellipse", "xz", (0.44, 0.00, 0.36), 0.18, 0.36),
+    "yz_fig8_wide": ("figure8", "yz", (0.42, 0.00, 0.36), 0.60, 0.30),
 }
-PATTERNS = list(SHAPES) + ["twin_A", "mix"]
+PATTERNS = list(SHAPES) + ["twin_A", "mix", "mix_wide"]
 MIX = ["xy_circle", "xz_circle", "yz_fig8", "xy_fig8", "twin_A"]
+MIX_WIDE = ["xy_ellipse_wide", "xz_ellipse_tall", "yz_fig8_wide", "xy_fig8_wide", "twin_A"]
+
+
+def pattern_shapes(pattern):
+    """The shape keys a --pattern value covers (twin_A is the waypoint loop, not a shape)."""
+    if pattern == "mix":
+        return [k for k in MIX if k in SHAPES]
+    if pattern == "mix_wide":
+        return [k for k in MIX_WIDE if k in SHAPES]
+    return [pattern] if pattern in SHAPES else []
 
 
 def shape_speed(key, v_req):
@@ -197,16 +219,19 @@ class Guard:
 class Events:
     """data/logs/<name>_<mode>_<time>_events.csv, flushed row by row (a crash keeps everything)."""
 
-    def __init__(self, r, name, meta):
+    def __init__(self, r, name, meta, enabled=False):
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        C.LOG_DIR.mkdir(parents=True, exist_ok=True)
-        self.path = C.LOG_DIR / f"{name}_{C.MODE}_{stamp}_events.csv"
+        self.path = C.LOG_DIR / f"{name}_{C.MODE}_{stamp}_events.csv"      # the events file is written only with --events; the temps file is named after it
         self.r, self.t0 = r, time.time()
-        self.f = open(self.path, "w", newline="")
-        self.w = csv.writer(self.f)
-        self.f.write("# " + " ".join(f"{k}={v}" for k, v in meta.items()) + "\n")
-        self.w.writerow(["wall", "ros_stamp", "protocol_s", "phase", "event", "detail"])
-        self.f.flush()
+        self.tf, self.tw, self.temps_path = None, None, None
+        self.f = None
+        if enabled:
+            C.LOG_DIR.mkdir(parents=True, exist_ok=True)
+            self.f = open(self.path, "w", newline="")
+            self.w = csv.writer(self.f)
+            self.f.write("# " + " ".join(f"{k}={v}" for k, v in meta.items()) + "\n")
+            self.w.writerow(["wall", "ros_stamp", "protocol_s", "phase", "event", "detail"])
+            self.f.flush()
 
     def ros_now(self):
         try:
@@ -215,12 +240,53 @@ class Events:
             return time.time()
 
     def add(self, phase, event, detail=""):
+        if self.f is None:
+            return
         now = time.time()
         self.w.writerow([f"{now:.3f}", f"{self.ros_now():.3f}", f"{now - self.t0:.1f}", phase, event, detail])
         self.f.flush()
 
+    def temps(self, n, phase, values):
+        """One row of <name>_<mode>_<time>_temps.csv (the typed temperatures), created at the first reading. NaN = joint not read."""
+        if self.tf is None:
+            C.LOG_DIR.mkdir(parents=True, exist_ok=True)
+            self.temps_path = self.path.with_name(self.path.name.replace("_events.csv", "_temps.csv"))
+            self.tf = open(self.temps_path, "w", newline="")
+            self.tw = csv.writer(self.tf)
+            self.tw.writerow(["reading", "wall", "ros_stamp", "protocol_s", "phase"] + [f"T{j}_C" for j in range(1, 8)])
+        now = time.time()
+        self.tw.writerow([n, f"{now:.3f}", f"{self.ros_now():.3f}", f"{now - self.t0:.1f}", phase] + [("" if v != v else f"{v:g}") for v in values])
+        self.tf.flush()
+        self.add(phase, "temps", f"#{n} " + " ".join(f"j{j}={'-' if v != v else format(v, 'g')}" for j, v in enumerate(values, 1)))
+
     def close(self):
-        self.f.close()
+        if self.f is not None:
+            self.f.close()
+        if self.tf is not None:
+            self.tf.close()
+
+
+TEMP_MIN, TEMP_MAX = -20.0, 150.0
+
+
+def parse_temps(line):
+    """'31.5 32 30.1 29 28.5 27 26' (spaces or commas; '-' = not read) -> 7 floats (NaN where '-'). ValueError with a readable message."""
+    tok = [t for t in line.replace(",", " ").replace(";", " ").split() if t]
+    if len(tok) != 7:
+        raise ValueError(f"I need 7 numbers (j1..j7), got {len(tok)}; use '-' for a joint you did not read")
+    out = []
+    for j, t in enumerate(tok, 1):
+        if t == "-":
+            out.append(float("nan"))
+            continue
+        try:
+            v = float(t)
+        except ValueError:
+            raise ValueError(f"j{j}: '{t}' is not a number") from None
+        if v != v or not TEMP_MIN <= v <= TEMP_MAX:
+            raise ValueError(f"j{j}: {t} is outside {TEMP_MIN:.0f}..{TEMP_MAX:.0f} C")
+        out.append(v)
+    return out
 
 
 def _drain_stdin():
@@ -256,6 +322,9 @@ class Run:
         self.pitstops = 0
         self.phase = "start"
         self.t_start = time.perf_counter()
+        self.pending = None               # reading number waiting for typed temperatures during a hold phase (enter mode)
+        self.readings = []                # [(n, phase, [T1..T7])]
+        self.use_temps = args.pit_stop == "enter" and not args.no_temps
 
     # -- streaming ---------------------------------------------------------
     def _tick(self, pose):
@@ -286,11 +355,36 @@ class Run:
         cues = sorted(cues)
         t0 = time.perf_counter()
         last_print = -1
+        try:
+            self._hold_loop(secs, cues, label, countdown, t0, last_print)
+        finally:
+            if self.pending is not None:
+                self.ev.add(self.phase, "temps_missing", f"#{self.pending} not typed before the hold ended")
+                self.pending = None
+
+    def _hold_loop(self, secs, cues, label, countdown, t0, last_print):
         while True:
             el = time.perf_counter() - t0
             while cues and el >= cues[0][0]:
-                off, text = cues.pop(0)
+                off, text, n = cues.pop(0)
+                if self.pending is not None:
+                    self.ev.add(self.phase, "temps_missing", f"#{self.pending} not typed before the next cue")
                 self.cue(text, off)
+                if self.use_temps:
+                    _drain_stdin()
+                    self.pending = n
+                    print(f"  type the 7 temperatures of reading #{n} (j1..j7, C) and Enter any time during the hold (Enter alone = skip, q = stop):", flush=True)
+            if self.pending is not None:
+                line = _stdin_line()
+                if line is None:
+                    self.ev.add(self.phase, "temps_missing", f"#{self.pending}: stdin closed")
+                    self.pending = None
+                elif line in ("q", "quit", "stop"):
+                    self.ev.add(self.phase, "hold_stop", "operator typed q")
+                    raise StopRequested("q")
+                elif line is not False:
+                    if self.take_temps(self.pending, line):
+                        self.pending = None
             if el >= secs:
                 return
             self._tick(self.cur)
@@ -302,6 +396,22 @@ class Run:
     def cue(self, text, offset=None):
         print(f"\n>>> {text}\a", flush=True)
         self.ev.add(self.phase, "cue", text)
+
+    def take_temps(self, n, line):
+        """Handle one typed line of temperatures. True = reading finished (stored or skipped), False = typed wrongly, ask again."""
+        if line == "":
+            self.ev.add(self.phase, "temps_skipped", f"#{n}")
+            print(f"  reading #{n}: skipped", flush=True)
+            return True
+        try:
+            vals = parse_temps(line)
+        except ValueError as exc:
+            print(f"  !! {exc}. Type the 7 temperatures again (Enter alone = skip, q = stop):", flush=True)
+            return False
+        self.readings.append((n, self.phase, vals))
+        self.ev.temps(n, self.phase, vals)
+        print(f"  reading #{n} stored: " + "  ".join(f"j{j} {('-' if v != v else format(v, 'g'))}" for j, v in enumerate(vals, 1)), flush=True)
+        return True
 
     def nominal(self, t_phase0):
         return time.perf_counter() - t_phase0 - self.extra
@@ -319,7 +429,11 @@ class Run:
         self.ev.add(self.phase, "pitstop_start", f"#{n_reading}")
         self.hold_for(pause, label=f"pit-stop #{n_reading}", countdown=True)
         if self.a.pit_stop == "enter":
-            print("\n  readings done? press Enter to continue, q + Enter to stop (the arm keeps holding) ", flush=True)
+            if self.use_temps:
+                print(f"\n  type the 7 temperatures of reading #{n_reading} (j1..j7, C, spaces or commas, '-' = not read) and Enter;"
+                      " Enter alone = skip, q + Enter = stop (the arm keeps holding):", flush=True)
+            else:
+                print("\n  readings done? press Enter to continue, q + Enter to stop (the arm keeps holding) ", flush=True)
             while True:
                 self._tick(self.cur)
                 line = _stdin_line()
@@ -327,7 +441,8 @@ class Run:
                     self.ev.add(self.phase, "pitstop_stop", "operator typed q" if line is not None else "stdin closed")
                     raise StopRequested("q" if line is not None else "stdin closed")
                 if line is not False:                      # Enter (or anything else but q) continues
-                    break
+                    if not self.use_temps or self.take_temps(n_reading, line):
+                        break
                 time.sleep(1.0 / C.PUBLISH_HZ)
         spent = time.perf_counter() - t0
         self.extra += max(0.0, spent - pause)
@@ -343,7 +458,7 @@ def hold_phase(run, name, wp, duration, cue_offsets, ir_first):
     run.ev.add(name, "phase_start", f"hold at {wp.pos} roll {wp.roll} pitch {wp.pitch} for {duration:.0f} s")
     print(f"\n=== {name}: moving to {wp.pos} (roll {wp.roll:+.0f}, pitch {wp.pitch:+.0f}), then hold {duration:.0f} s", flush=True)
     run.go(wp, v=run.a.approach_speed, w=0.3, label="approach")
-    cues = [(off, f"IR READING #{ir_first + i} NOW ({name}, +{off:.0f} s into the hold)") for i, off in enumerate(cue_offsets)]
+    cues = [(off, f"IR READING #{ir_first + i} NOW ({name}, +{off:.0f} s into the hold)", ir_first + i) for i, off in enumerate(cue_offsets)]
     run.hold_for(duration, cues, label=name, countdown=True)
     run.ev.add(name, "phase_end", "")
 
@@ -437,7 +552,7 @@ def protocol_plan(name, s):
 
 
 def describe(args):
-    print("\nSCHEDULE (nominal seconds from the start of each phase; the clock of the twin sheet is relative to the end of the locked cold phase)")
+    print("\nSCHEDULE (seconds counted from the start of each phase)")
     if args.protocol:
         plan = protocol_plan(args.protocol, args.time_scale)
         for ph, kind, p in plan:
@@ -448,6 +563,7 @@ def describe(args):
     else:
         print(f"  pattern {args.pattern}: segments of {args.seg_min * args.time_scale:.0f} to {args.seg_max * args.time_scale:.0f} s, a pit-stop after each; "
               f"{'until q / Ctrl+C' if not args.segments else str(args.segments) + ' segment(s)'}")
+    print(f"  start: {'from where the arm is (--no-home)' if args.no_home else 'homes first (joint move to the ready pose, skipped if already there)'}")
     print(f"  pit-stop: {args.pit_stop}, minimum {args.pause_s:.0f} s at POSE_MEASURE {POSE_MEASURE['pos']}")
 
 
@@ -487,9 +603,9 @@ def table_of_legs(args):
     elif args.protocol == "run2":
         add("R2", TRIANGLE, 0.20, 0.35)
     else:
-        if args.pattern in ("twin_A", "mix"):
+        if args.pattern in ("twin_A", "mix", "mix_wide"):
             add("twin_A", LOOP4, args.lin_speed, args.ang_speed)
-        for key in (SHAPES if args.pattern in ("mix",) else [args.pattern] if args.pattern in SHAPES else []):
+        for key in pattern_shapes(args.pattern):
             path, v_eff, kappa = shape_speed(key, args.lin_speed)
             lo, hi = path.pts.min(axis=0), path.pts.max(axis=0)
             rows.append((key + ("*" if v_eff < args.lin_speed - 1e-9 else ""), "shape", path.length, 0.0, path.length / v_eff, v_eff, v_eff ** 2 * kappa, 0.0))
@@ -498,14 +614,32 @@ def table_of_legs(args):
                     L.check_bounds(p)
                 except ValueError as exc:
                     problems.append(f"{key}: {exc}")
-    print("\nLEGS (stops at every waypoint; peak values)")
-    print(f"  {'phase':8s} {'to':22s} {'len [m]':>8s} {'turn [deg]':>10s} {'time [s]':>8s} {'v [m/s]':>8s} {'a [m/s2]':>8s} {'w [deg/s]':>9s}")
+    print("\nMOTIONS (what the arm will do, one line per move; the hand always stops at the end of a move)")
+    print(f"  {'motion':8s} {'moves to':22s} {'length':>8s} {'wrist turn':>10s} {'takes':>7s} {'top speed':>10s} {'top accel':>10s} {'wrist rate':>11s}")
+    print(f"  {'':8s} {'':22s} {'(m)':>8s} {'(deg)':>10s} {'(s)':>7s} {'(m/s)':>10s} {'(m/s^2)':>10s} {'(deg/s)':>11s}")
+    nn = lambda v, f: "-" if v != v else format(v, f)
     for r_ in rows:
-        print(f"  {r_[0]:8s} {r_[1]:22s} {r_[2]:8.3f} {r_[3]:10.1f} {r_[4]:8.1f} {r_[5]:8.3f} {r_[6]:8.2f} {r_[7]:9.1f}")
+        print(f"  {r_[0]:8s} {r_[1]:22s} {nn(r_[2], '8.3f'):>8s} {nn(r_[3], '10.1f'):>10s} {nn(r_[4], '7.1f'):>7s} {nn(r_[5], '10.3f'):>10s} {nn(r_[6], '10.2f'):>10s} {nn(r_[7], '11.1f'):>11s}")
     if any(r_[0].endswith("*") for r_ in rows):
-        print("  * speed lowered by the script so the tightest curve stays under max_accel")
-    print("  tilt of the hand from straight down: " + ", ".join(f"{wp.name.split()[0]} {wp.tilt_deg():.0f}" for wp in LOOP4 + TRIANGLE) + " deg")
+        print("  * = slower than you asked: the curve is tight, so the script lowers the speed to keep the acceleration under the limit")
+    print("  '-' = not applicable (a hold has no timing here; its length is the way from the measuring pose)")
+    print("  wrist tilt at the corners (degrees from straight down): " + ", ".join(f"{wp.name.split()[0]} {wp.tilt_deg():.0f}" for wp in LOOP4 + TRIANGLE))
     return problems
+
+
+def _reach_line(name, fails, peak, lim, margin_min, warn):
+    """One plain line per motion: reachable?, the fastest joint against its stop speed, the joint nearest its end against the warning distance."""
+    if fails:
+        return f"  {name:16s} NOT REACHABLE at {fails} point(s) of the path"
+    jf = int(np.argmax(peak / lim))
+    jm = int(np.argmin(margin_min))
+    flag = []
+    if peak[jf] > lim[jf]:
+        flag.append("TOO FAST for the guard")
+    if margin_min[jm] < warn:
+        flag.append("TOO CLOSE to a joint end")
+    return (f"  {name:16s} reachable. Furthest joint: j{jf + 1} {peak[jf]:.2f} rad/s (stop at {lim[jf]:.2f}). "
+            f"Closest to its end: j{jm + 1} {margin_min[jm]:.2f} rad (warns under {warn:.2f}).  " + ("; ".join(flag) if flag else "OK"))
 
 
 def check_reach(args):
@@ -548,11 +682,13 @@ def check_reach(args):
         seq("P1B", [Wp("hold high", (0.52, 0.25, 0.22), pitch=25)], args.approach_speed, 0.3)
     elif args.protocol == "run2":
         seq("R2", TRIANGLE * 2, 0.20, 0.35)
-    elif args.pattern in ("twin_A", "mix"):
+    elif args.pattern in ("twin_A", "mix", "mix_wide"):
         seq("twin_A", LOOP4 * 2, args.lin_speed, args.ang_speed)
-    shapes = list(SHAPES) if args.pattern == "mix" else ([args.pattern] if args.pattern in SHAPES else [])
+    shapes = pattern_shapes(args.pattern)
     problems, hz = [], 50.0
-    print("\nREACH AND JOINT SPEED (inverse kinematics along each leg; the speeds are an ESTIMATE: the real nullspace motion differs)")
+    print("\nCAN THE ARM DO IT? (the arm's joint angles are calculated along every move; the joint speeds are only an ESTIMATE)")
+    print("  'furthest joint' = the joint turning fastest, against the speed at which this script would stop the run;")
+    print("  'closest to its end' = the joint that comes nearest to its mechanical end, against the distance at which the script stops the run")
     for name, wps, v, w in legs:
         q = C.READY_Q.copy()
         cur = rel_pose(POSE_MEASURE["pos"])
@@ -571,8 +707,7 @@ def check_reach(args):
                     q = q2
             cur = wp.pose()
         lim = g["speed_fraction"] * g["joint_speed_limit"]
-        print(f"  {name}: IK failed at {fails} sample(s); estimated peak |dq| [rad/s] {np.round(peak, 2).tolist()} "
-              f"(guard {np.round(lim, 2).tolist()}); closest to a joint limit [rad] {np.round(margin_min, 2).tolist()}")
+        print(_reach_line(name, fails, peak, lim, margin_min, g["range_margin"] + 0.15 if False else g["range_margin"]))
         if fails:
             problems.append(f"{name}: not reachable at {fails} sample(s)")
         if np.any(peak > lim):
@@ -593,7 +728,7 @@ def check_reach(args):
                 margin_min = np.fmin(margin_min, np.minimum(q2 - g["joint_lower"], g["joint_upper"] - q2))
                 q = q2
         lim = g["speed_fraction"] * g["joint_speed_limit"]
-        print(f"  {key}: IK failed at {fails} sample(s); estimated peak |dq| [rad/s] {np.round(peak, 2).tolist()}; closest to a joint limit [rad] {np.round(margin_min, 2).tolist()}")
+        print(_reach_line(key, fails, peak, lim, margin_min, g["range_margin"] + 0.15))
         if fails:
             problems.append(f"{key}: not reachable at {fails} sample(s)")
         if np.any(peak > lim):
@@ -605,6 +740,32 @@ def check_reach(args):
 
 
 # ----------------------------------------------------------------------------
+def home_first(r, ev, speed):
+    """Go to the READY joint configuration (like 08_home.py: joint trajectory, slow, unchecked against obstacles), then hand over to the Cartesian controller."""
+    q = np.asarray(r.joint_values, dtype=float)
+    err = float(np.abs(C.READY_Q - q).max())
+    if err < 0.05:
+        print(f"[heat] already at the ready pose (largest joint difference {np.degrees(err):.1f} deg): no homing needed")
+        ev.add("start", "home_skipped", f"largest joint difference {np.degrees(err):.1f} deg")
+        return
+    T = max(5.0, err / speed)
+    print(f"[heat] HOMING first: largest joint move {np.degrees(err):.0f} deg, {T:.0f} s, then the pattern starts. Workspace clear, user stop in hand. (--no-home skips this)", flush=True)
+    ev.add("start", "home_start", f"largest joint move {np.degrees(err):.0f} deg, {T:.0f} s")
+    L.ensure_controller(r, "joint_trajectory_controller")
+    try:
+        r.joint_trajectory_controller_client.send_joint_config(list(C.JOINT_NAMES), [float(x) for x in C.READY_Q], T, blocking=True)
+    except KeyboardInterrupt:
+        print("\n[heat] interrupted: stopping the trajectory here.")
+        r.joint_trajectory_controller_client.send_joint_config(list(C.JOINT_NAMES), [float(x) for x in r.joint_values], 1.0, blocking=False)
+        time.sleep(1.2)
+        raise
+    L.hold(r)
+    L.settle_target(r, r.end_effector_pose)       # the Cartesian controller latches the home pose, not an older target
+    L.ensure_controller(r, C.CARTESIAN_CONTROLLER)
+    ev.add("start", "home_end", f"TCP {np.round(r.end_effector_pose.position, 3).tolist()}")
+    print("[heat] home reached, Cartesian controller active", flush=True)
+
+
 def set_gains(kp, kr):
     import subprocess
     for kind, val in (("k_pos", kp), ("k_rot", kr)):
@@ -627,6 +788,9 @@ def build_parser():
     ap.add_argument("--seg-max", type=float, default=180.0, help="--pattern: longest segment [s]")
     ap.add_argument("--seed", type=int, default=None, help="--pattern: seed of the random segment lengths")
     ap.add_argument("--pit-stop", choices=["enter", "auto"], default="enter", help="enter (default): wait for Enter after --pause-s; auto: exactly --pause-s")
+    ap.add_argument("--no-home", action="store_true", help="do not go to the ready pose first: start from where the arm is (default: home first, like 08_home.py)")
+    ap.add_argument("--home-speed", type=float, default=0.2, help="largest joint speed of the homing move [rad/s] (minimum 5 s)")
+    ap.add_argument("--no-temps", action="store_true", help="enter mode: do not ask for the 7 joint temperatures at the readings (Enter alone then just continues)")
     ap.add_argument("--pause-s", type=float, default=15.0, help="seconds held at POSE_MEASURE before Enter counts / the automatic pause")
     ap.add_argument("--time-scale", type=float, default=1.0, help="multiply every schedule time (phases, rounds, cues, segments): 0.05 = a 20 times faster rehearsal. Speeds are not scaled")
     ap.add_argument("--accel", type=float, default=0.5, help="acceleration of the legs [m/s^2] (must not exceed max_accel of the profile)")
@@ -635,9 +799,11 @@ def build_parser():
     ap.add_argument("--k-rot", type=float, default=20.0, help="Cartesian rotational stiffness [N m/rad]")
     ap.add_argument("--keep-gains", action="store_true", help="do not change the controller gains")
     ap.add_argument("--guard-speed-fraction", type=float, default=None, help="fraction of the joint speed limits at which the guard aborts (default from lab_config.HEAT_GUARD, 0.70); lower it to test the guard")
+    ap.add_argument("--guard-lead-mm", type=float, default=None, help="the lead guard: abort when the hand is further than this behind the streamed target [mm] (default 80 from HEAT_GUARD; the controller itself clips at 100). Faster runs lag more")
     ap.add_argument("--no-guard", action="store_true", help="do not abort on the guards (they are still measured and printed): sim only")
     ap.add_argument("--payload-kg", type=float, default=None, help="the weight in the gripper: only recorded. Set it in Desk too")
-    ap.add_argument("--name", default="heat", help="name of the events file")
+    ap.add_argument("--name", default="heat", help="name of the output files (events and temperatures)")
+    ap.add_argument("--events", action="store_true", help="also write the events file (a timeline of every phase, move and pause; off by default: only the typed temperatures are saved)")
     ap.add_argument("--dry-run", action="store_true", help="print the schedule and the leg table, no robot, no ROS")
     ap.add_argument("--check-reach", action="store_true", help="with --dry-run, inside the image: inverse kinematics along the legs")
     L.add_common_args(ap)
@@ -648,6 +814,8 @@ def main():
     a = build_parser().parse_args()
     if a.protocol is None and a.pattern is None:
         a.pattern = "mix"
+    if a.home_speed <= 0 or a.home_speed > 0.5:
+        raise SystemExit("--home-speed must be in (0, 0.5] rad/s")
     if a.time_scale <= 0:
         raise SystemExit("--time-scale must be > 0")
     if a.pause_s < 0:
@@ -662,17 +830,23 @@ def main():
         raise SystemExit("--k-pos must be in (0, 900] and --k-rot in (0, 60] (the controller's own clamps)")
     if a.payload_kg is not None:
         C.HEAT_GUARD["payload_kg"] = a.payload_kg
+    if a.guard_lead_mm is not None:
+        if not 10 <= a.guard_lead_mm <= 100:
+            raise SystemExit("--guard-lead-mm must be in [10, 100] (the controller clips the error at 100 mm)")
+        C.HEAT_GUARD["max_lead"] = a.guard_lead_mm / 1000.0
     if a.guard_speed_fraction is not None:
         if not 0 < a.guard_speed_fraction <= 1:
             raise SystemExit("--guard-speed-fraction must be in (0, 1]")
         C.HEAT_GUARD["speed_fraction"] = a.guard_speed_fraction
 
-    print(f"[heat] profile '{a.profile}': box {C.BOUNDS_MIN} .. {C.BOUNDS_MAX}, lin {C.LIM['lin_speed']} m/s (cap {C.LIM['max_lin_speed']}), "
-          f"ang {C.LIM['ang_speed']} rad/s, accel {a.accel} (max {C.LIM['max_accel']})")
     g = C.HEAT_GUARD
-    print(f"[heat] guards: |dq| < {g['speed_fraction'] * 100:.0f} % of {np.round(g['joint_speed_limit'], 2).tolist()} rad/s, joint range margin {g['range_margin']} rad, "
-          f"lead < {g['max_lead'] * 1000:.0f} mm{'  (GUARD OFF: --no-guard)' if a.no_guard else ''}")
-    print(f"[heat] payload: {g['payload_kg'] if g['payload_kg'] is not None else 'not given'} kg (it must be set in Desk: the script cannot)")
+    lo, hi = C.BOUNDS_MIN, C.BOUNDS_MAX
+    print(f"[heat] LIMITS ('{a.profile}' profile): the hand stays inside x {lo[0]:.2f}..{hi[0]:.2f}, y {lo[1]:.2f}..{hi[1]:.2f}, z {lo[2]:.2f}..{hi[2]:.2f} m. "
+          f"Speed asked {C.LIM['lin_speed']} m/s (never above {C.LIM['max_lin_speed']}), acceleration {a.accel} m/s^2 (never above {C.LIM['max_accel']}), wrist turn {C.LIM['ang_speed']} rad/s.")
+    print(f"[heat] SAFETY STOP: the script stops and holds the arm where it is if a joint turns faster than {g['speed_fraction'] * 100:.0f} % of its limit "
+          f"({', '.join(f'j{k + 1} {v:.2f}' for k, v in enumerate(g['speed_fraction'] * g['joint_speed_limit']))} rad/s), if a joint gets within {g['range_margin']} rad of its end, "
+          f"or if the hand lags more than {g['max_lead'] * 1000:.0f} mm behind where it is told to go{'  (SWITCHED OFF: --no-guard)' if a.no_guard else ''}.")
+    print(f"[heat] payload: {str(g['payload_kg']) + ' kg' if g['payload_kg'] is not None else 'not given (--payload-kg only writes it down)'}; the real weight must be set in Desk, the script cannot")
     describe(a)
     problems = table_of_legs(a)
     if a.check_reach:
@@ -692,16 +866,19 @@ def main():
     stopped, run = None, None
     with L.session(a, "19_heat_cycle.py") as (r, lg):
         ev = Events(r, a.name, dict(protocol=a.protocol, pattern=a.pattern, pit_stop=a.pit_stop, pause_s=a.pause_s, time_scale=a.time_scale,
-                                    payload_kg=g["payload_kg"], k_pos=a.k_pos, k_rot=a.k_rot, mode=C.MODE, argv=" ".join(sys.argv[1:])))
-        print(f"[heat] events: {ev.path}")
+                                    payload_kg=g["payload_kg"], k_pos=a.k_pos, k_rot=a.k_rot, mode=C.MODE, argv=" ".join(sys.argv[1:])), enabled=a.events)
+        if a.events:
+            print(f"[heat] events file: {ev.path}")
         try:
+            if not a.no_home:
+                home_first(r, ev, a.home_speed)
             if not a.keep_gains:
                 old = L.controller_params(r)
                 print(f"[heat] gains before: k_pos {old.get('task.k_pos_x')}, k_rot {old.get('task.k_rot_x')}")
                 set_gains(a.k_pos, a.k_rot)
             run = Run(r, a, guard, ev)
             ev.add("start", "run_start", f"TCP {np.round(run.cur.position, 3).tolist()}")
-            print("\nstart conditions: the arm at home or ready (./fr3 run 08), workspace clear, user stop in hand. Ctrl+C holds the arm.\n", flush=True)
+            print("\nstart conditions: workspace clear, user stop in hand. Ctrl+C holds the arm.\n", flush=True)
             n_ir = 1
             if a.protocol:
                 for ph, kind, p in protocol_plan(a.protocol, a.time_scale):
@@ -716,7 +893,7 @@ def main():
                 print("\nPROTOCOL FINISHED. The arm holds at POSE_MEASURE. Now: take the last IR reading, stop the controller (Ctrl+C the stack) and LOCK the brakes in Desk "
                       "for the cool-down readings (the script cannot lock brakes).", flush=True)
             else:
-                names = MIX if a.pattern == "mix" else [a.pattern]
+                names = MIX if a.pattern == "mix" else MIX_WIDE if a.pattern == "mix_wide" else [a.pattern]
                 k = 0
                 while not a.segments or k < a.segments:
                     key = names[k % len(names)]
@@ -739,6 +916,8 @@ def main():
         finally:
             print(f"\n[heat] {guard.summary()}")
             ev.add("end", "summary", guard.summary())
+            if ev.temps_path is not None:
+                print(f"[heat] temperatures: {len(run.readings) if run is not None else 0} reading(s) in {ev.temps_path}")
             ev.close()
     if stopped:
         sys.exit(0)
