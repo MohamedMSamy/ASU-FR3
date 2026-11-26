@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include <franka/robot_state.h>
 #include <mujoco/mujoco.h>
 #include <rclcpp/rclcpp.hpp>
 
@@ -55,6 +56,18 @@ public:
   std::vector<double> fric_fc;
   std::vector<double> fric_vs;
   bool buildFriction(const rclcpp::Logger & logger);
+
+  // Emulated Franka robot state (the fr3/robot_state interface of franka_hardware), so franka_broadcasters'
+  // ExternalTorquesBroadcaster and ExternalWrenchBroadcaster run unchanged in the sim. Filled after every step:
+  // q, dq, tau_J (actuator torque), tau_J_d (command), O_T_EE (site hand_tcp), and the EXTERNAL load from MuJoCo's contacts
+  // between robot bodies and anything else: tau_ext_hat_filtered = sum J_c^T f_c over those contacts (no gravity, friction or
+  // commanded torque in it), O_F_ext_hat_K / K_F_ext_hat_K = the TCP wrench that explains those torques, (J J^T)^-1 J tau,
+  // the way Franka maps joint torques to the stiffness frame (here K = the TCP). Not filtered, no noise, no bias.
+  franka::RobotState robot_state_sim{};
+  int robot_root = -1;
+  int tcp_site = -1;
+  void updateRobotState();
+  void readRobotState(franka::RobotState & out);
 
   // Buffers for data exchange with ROS2-control (one entry per ros2_control joint)
   std::vector<double> eff_cmd;

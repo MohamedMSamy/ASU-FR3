@@ -161,8 +161,7 @@ def settle_target(r, pose=None, secs: float = 1.0) -> None:
 
 
 MOTION_CONTROLLERS = ["cartesian_impedance_controller", "joint_impedance_controller",
-                      "gravity_compensation", "joint_trajectory_controller",
-                      "torque_feedback_controller"]
+                      "gravity_compensation", "joint_trajectory_controller"]
 
 
 def list_controllers(r):

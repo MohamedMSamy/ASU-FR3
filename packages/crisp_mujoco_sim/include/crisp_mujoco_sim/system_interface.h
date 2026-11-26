@@ -47,6 +47,11 @@ private:
   std::vector<double> m_velocities;
   std::vector<double> m_efforts;
 
+  // Emulated fr3/robot_state (as franka_hardware exports it: the interface value holds the address of a franka::RobotState)
+  franka::RobotState m_robot_state{};
+  franka::RobotState * m_robot_state_addr = &m_robot_state;
+  std::string m_arm_id;
+
   // Run MuJoCo's solver in a separate thread
   std::thread m_simulation;
 

@@ -42,6 +42,7 @@ Simulator::CallbackReturn Simulator::on_init(const hardware_interface::HardwareI
   // Let the thread's destructor clean-up all resources
   // once users close the simulation window.
   m_mujoco_model = info_.hardware_parameters["mujoco_model"];
+  m_arm_id = info_.hardware_parameters.count("arm_id") ? info_.hardware_parameters["arm_id"] : "fr3";
   {
     // the simulator maps every ros2_control joint to the MuJoCo joint and actuator of the same name
     std::vector<std::string> names;
@@ -115,6 +116,10 @@ std::vector<hardware_interface::StateInterface> Simulator::export_state_interfac
       info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &m_efforts[i]));
   }
 
+  // the Franka robot state, so franka_broadcasters (external torques and wrench) work in the sim as on the real arm
+  state_interfaces.emplace_back(hardware_interface::StateInterface(
+    m_arm_id, "robot_state", reinterpret_cast<double *>(&m_robot_state_addr)));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+
   return state_interfaces;
 }
 
@@ -142,6 +147,7 @@ Simulator::return_type Simulator::read([[maybe_unused]] const rclcpp::Time & tim
 {
   /*RCLCPP_INFO_STREAM_THROTTLE(rclcpp::get_logger("Simulator"), *clock, 1000, "Reading state values" << m_positions[0]);*/
   MuJoCoSimulator::getInstance().read(m_positions, m_velocities, m_efforts);
+  MuJoCoSimulator::getInstance().readRobotState(m_robot_state);
   return return_type::OK;
 }
 

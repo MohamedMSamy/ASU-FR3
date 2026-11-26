@@ -18,6 +18,7 @@ find_package(ament_cmake REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(Franka REQUIRED)   # franka::RobotState for the emulated fr3/robot_state interface
 
 set(MUJOCO_DIR "$ENV{HOME}/mujoco-$ENV{MUJOCO_VERSION}") # CI setting
 set(MUJOCO_INCLUDE_DIRS ${MUJOCO_DIR}/include)
@@ -80,6 +81,7 @@ target_include_directories(mujoco_simulator PUBLIC
 # X11 OpenGL: link with libmujoco210.so, libglew.so, libGL.so
 target_link_libraries(mujoco_simulator PUBLIC
         ${MUJOCO_LIBRARIES}
+        Franka::Franka
 )
 
 ament_target_dependencies(mujoco_simulator PUBLIC

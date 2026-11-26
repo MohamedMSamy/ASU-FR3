@@ -1,6 +1,8 @@
 #include "crisp_mujoco_sim/mujoco_simulator.h"
 
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -41,6 +43,116 @@ void MuJoCoSimulator::controlCBImplTorque([[maybe_unused]] const mjModel * m, mj
     const double sgn = (v > 0.0) ? 1.0 : ((v < 0.0) ? -1.0 : 0.0);
     const double r = v / fric_vs[i];
     d->qfrc_applied[dof_adr[i]] = sgn * (fric_fs[i] - fric_fc[i]) * (1.0 - std::exp(-r * r));
+  }
+}
+
+void MuJoCoSimulator::updateRobotState()
+{
+  franka::RobotState & rs = robot_state_sim;
+  const int n = std::min<int>(7, static_cast<int>(qpos_adr.size()));
+  for (int i = 0; i < n; ++i)
+  {
+    rs.q[i] = d->qpos[qpos_adr[i]];
+    rs.dq[i] = d->qvel[dof_adr[i]];
+    rs.tau_J[i] = d->qfrc_actuator[dof_adr[i]];
+    rs.tau_J_d[i] = d->ctrl[act_id[i]];
+  }
+  // external joint torques: every contact between a robot body and something that is not the robot
+  std::vector<mjtNum> jacp(3 * m->nv), jacr(3 * m->nv);
+  std::array<double, 7> tau{};
+  for (int c = 0; c < d->ncon; ++c)
+  {
+    const mjContact & con = d->contact[c];
+    const int b1 = m->geom_bodyid[con.geom1], b2 = m->geom_bodyid[con.geom2];
+    const bool r1 = m->body_rootid[b1] == robot_root, r2 = m->body_rootid[b2] == robot_root;
+    if (r1 == r2)
+    {
+      continue;  // not touching the robot, or the robot touching itself
+    }
+    mjtNum f[6], fw[3], tw[3];
+    mj_contactForce(m, d, c, f);           // in the contact frame: the force of geom1 on geom2 (the normal points from geom1 to geom2)
+    mju_mulMatTVec(fw, con.frame, f, 3, 3);
+    mju_mulMatTVec(tw, con.frame, f + 3, 3, 3);
+    const double sgn = r2 ? 1.0 : -1.0;    // the load ON the robot body
+    const int body = r2 ? b2 : b1;
+    mj_jac(m, d, jacp.data(), jacr.data(), con.pos, body);
+    for (int i = 0; i < n; ++i)
+    {
+      const int k = dof_adr[i];
+      tau[i] += sgn * (jacp[k] * fw[0] + jacp[m->nv + k] * fw[1] + jacp[2 * m->nv + k] * fw[2] +
+                       jacr[k] * tw[0] + jacr[m->nv + k] * tw[1] + jacr[2 * m->nv + k] * tw[2]);
+    }
+  }
+  for (int i = 0; i < 7; ++i)
+  {
+    rs.tau_ext_hat_filtered[i] = (i < n) ? tau[i] : 0.0;
+  }
+  if (tcp_site < 0 || n != 7)
+  {
+    return;
+  }
+  // TCP pose, column-major 4x4 like libfranka
+  const mjtNum * R = d->site_xmat + 9 * tcp_site;
+  const mjtNum * p = d->site_xpos + 3 * tcp_site;
+  for (int col = 0; col < 3; ++col)
+  {
+    for (int row = 0; row < 3; ++row)
+    {
+      rs.O_T_EE[4 * col + row] = R[3 * row + col];
+    }
+    rs.O_T_EE[4 * col + 3] = 0.0;
+  }
+  rs.O_T_EE[12] = p[0]; rs.O_T_EE[13] = p[1]; rs.O_T_EE[14] = p[2]; rs.O_T_EE[15] = 1.0;
+  // the TCP wrench that explains tau: least squares of J^T F = tau, F = (J J^T)^-1 J tau (J = 6 x 7 at the TCP, base frame)
+  mj_jacSite(m, d, jacp.data(), jacr.data(), tcp_site);
+  mjtNum J[6 * 7], A[36], b[6], F[6];
+  for (int i = 0; i < 7; ++i)
+  {
+    for (int r = 0; r < 3; ++r)
+    {
+      J[r * 7 + i] = jacp[r * m->nv + dof_adr[i]];
+      J[(r + 3) * 7 + i] = jacr[r * m->nv + dof_adr[i]];
+    }
+  }
+  for (int r = 0; r < 6; ++r)
+  {
+    b[r] = 0.0;
+    for (int i = 0; i < 7; ++i)
+    {
+      b[r] += J[r * 7 + i] * tau[i];
+    }
+    for (int q = 0; q < 6; ++q)
+    {
+      double sum = 0.0;
+      for (int i = 0; i < 7; ++i)
+      {
+        sum += J[r * 7 + i] * J[q * 7 + i];
+      }
+      A[r * 6 + q] = sum + (r == q ? 1e-9 : 0.0);
+    }
+  }
+  mju_cholFactor(A, 6, 0);
+  mju_cholSolve(F, A, b, 6);
+  mjtNum fk[3], tk[3];
+  mju_mulMatTVec(fk, R, F, 3, 3);
+  mju_mulMatTVec(tk, R, F + 3, 3, 3);
+  for (int i = 0; i < 6; ++i)
+  {
+    rs.O_F_ext_hat_K[i] = F[i];
+  }
+  for (int i = 0; i < 3; ++i)
+  {
+    rs.K_F_ext_hat_K[i] = fk[i];
+    rs.K_F_ext_hat_K[i + 3] = tk[i];
+  }
+}
+
+void MuJoCoSimulator::readRobotState(franka::RobotState & out)
+{
+  if (state_mutex.try_lock())
+  {
+    out = robot_state_sim;
+    state_mutex.unlock();
   }
 }
 
@@ -135,6 +247,12 @@ bool MuJoCoSimulator::buildMapping(const rclcpp::Logger & logger)
     const char * aname = mj_id2name(m, mjOBJ_ACTUATOR, found);
     RCLCPP_INFO_STREAM(logger, "mapping: " << name << " -> qpos " << m->jnt_qposadr[jid] << ", dof " << m->jnt_dofadr[jid]
                        << ", actuator " << found << " (" << (aname ? aname : "unnamed") << ")");
+  }
+  robot_root = m->body_rootid[m->jnt_bodyid[mj_name2id(m, mjOBJ_JOINT, joint_names[0].c_str())]];
+  tcp_site = mj_name2id(m, mjOBJ_SITE, "hand_tcp");
+  if (tcp_site < 0)
+  {
+    RCLCPP_WARN(logger, "no site 'hand_tcp' in the model: the emulated external wrench stays zero (the joint torques still work)");
   }
   if (static_cast<int>(act_id.size()) < m->nu)
   {
@@ -238,6 +356,11 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
     RCLCPP_DEBUG_STREAM_THROTTLE(logger, *clock, 1000, "Time: " << d->time);
 
     mj_step2(m, d);
+
+    // the contact forces of this step exist now: refresh the emulated Franka robot state
+    state_mutex.lock();
+    updateRobotState();
+    state_mutex.unlock();
     /*previous_time = clock->now();*/
   }
 

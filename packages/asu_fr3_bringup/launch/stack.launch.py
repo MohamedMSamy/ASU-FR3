@@ -255,14 +255,7 @@ def generate_launch_description():
             Node(
                 package="controller_manager",
                 executable="spawner",
-                arguments=["external_torques_broadcaster"],
-                output="screen",
-                condition=not_isaac(),
-            ),
-            Node(
-                package="controller_manager",
-                executable="spawner",
-                arguments=["torque_feedback_controller", "--inactive"],
+                arguments=["franka_robot_state_broadcaster"],
                 output="screen",
                 condition=not_isaac(),
             ),

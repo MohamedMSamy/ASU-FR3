@@ -603,6 +603,8 @@ Switch to the Cartesian controller first, with a target at the current pose so n
 
 Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`) or by the lab work (`ksweep_summary.py`, `box_from_points.py`: turns the points of script 07 into safety-box limits). Run any of them with `./fr3 run <name>.py`.
 
+**External torque and wrench** (read-only, `real` and `mujoco` modes): `franka_robot_state_broadcaster` publishes about 1000 times a second `/franka_robot_state_broadcaster/external_joint_torques` (JointState, the effort field), `.../external_wrench_in_base_frame` and `.../external_wrench_in_stiffness_frame` (WrenchStamped, the stiffness frame is the TCP). On the real arm it is Franka's own estimate; in the sim it is the load of the contacts on the robot (no noise, bias or filter). `tools/check_external.sh` tests it in the sim (a press on a table must equal the Cartesian spring force).
+
 **Sim replay of the real tests** `tools/sim_replay.sh run SUFFIX` (sim stack up; `FR3_SCENE=...` picks the model) replays the 2026-11-19 tests with the real runs' arguments, gains and start poses; `tools/sim_replay.sh compare SUFFIX` prints sim against real per test (`18_sim_vs_real.py`). About 40 minutes for the whole set; `--only NAME ...` for a few.
 
 **Regression tests:** `tools/check_rec.sh` (the recorder, about 1 minute) and `tools/check_heat.sh` (script 19, about 6 minutes). Both need `./fr3 up mujoco`, print PASS or FAIL per check, and delete their own files. Run them after changing `tools/rec_introspection.py` or `scripts/19_heat_cycle.py`.
