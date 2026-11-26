@@ -771,3 +771,107 @@ Start `script` first when you sit down (one terminal for the whole lab day), sta
 - A script says another controller is active: `./fr3 ctl` lists them.
 - The arm jumps when you switch controllers: set the target first with `./fr3 run 15` (script 15).
 - Real arm: the user stop stays in your hand, always.
+
+## 11. Sharing the topics with another computer on the same network
+
+Another computer can list and read the stack's topics when three things match: it can reach your computer over the network (same LAN, wired is the safest; Wi-Fi often blocks the discovery traffic), it uses the same `ROS_DOMAIN_ID` (101 for `real`, 100 for `sim` and `isaac`), and it uses the same RMW as your stack. Your stack uses the RMW it was started with, so choose first, then start it.
+
+**Check which RMW your running stack uses** (it only prints a variable):
+
+```bash
+./fr3 exec real printenv RMW_IMPLEMENTATION
+```
+
+`rmw_fastrtps_cpp` is Fast DDS, `rmw_cyclonedds_cpp` is Cyclone. The default is Cyclone, pinned to the `lo` interface, which means other computers cannot see it. If you see the line `selected interface "lo" is not multicast-capable` when you run a `./fr3` command, you are on Cyclone with `lo`.
+
+### With Fast DDS (tested)
+
+On your computer, start the stack with it:
+
+```bash
+RMW=fastdds ./fr3 up real
+```
+
+On the other computer, with ROS 2 Jazzy installed:
+
+```bash
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_DOMAIN_ID=101
+unset ROS_LOCALHOST_ONLY
+ros2 topic list
+```
+
+Or with this repository's image (no `up`, only a tool command):
+
+```bash
+RMW=fastdds ROS_DOMAIN_ID=101 ./fr3 ros2 real topic list
+```
+
+### With Cyclone
+
+**1. Your computer (the stack).** Start the stack on a real network interface instead of `lo` (find its name with `ip -br addr`, for example `enp3s0`):
+
+```bash
+RMW=cyclone ROS_NETWORK_INTERFACE=enp3s0 ./fr3 up real
+```
+
+Check that it took the interface (it prints the file Cyclone reads and the interface in it):
+
+```bash
+./fr3 exec real bash -c 'echo $CYCLONEDDS_URI; echo $ROS_NETWORK_INTERFACE'
+```
+
+**2. The other computer: install Cyclone for ROS 2.** The stack runs ROS 2 Jazzy; use Jazzy there too (a different ROS 2 version may not exchange every message: not tested here).
+
+```bash
+sudo apt update
+```
+
+```bash
+sudo apt install ros-jazzy-rmw-cyclonedds-cpp
+```
+
+**3. The other computer: a Cyclone settings file.** Save this as `~/cyclone.xml`, with that computer's OWN interface name (from `ip -br addr`) in place of `wlp2s0`. It is the same as the stack's `config/cyclone_config.xml`:
+
+```xml
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain>
+    <General>
+      <AllowMulticast>true</AllowMulticast>
+      <Interfaces>
+        <NetworkInterface name="wlp2s0" />
+      </Interfaces>
+    </General>
+    <Discovery>
+      <ParticipantIndex>none</ParticipantIndex>
+    </Discovery>
+  </Domain>
+</CycloneDDS>
+```
+
+**4. The other computer: point ROS 2 at Cyclone and the file, then list the topics:**
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export CYCLONEDDS_URI=file://$HOME/cyclone.xml
+export ROS_DOMAIN_ID=101
+unset ROS_LOCALHOST_ONLY
+ros2 daemon stop
+ros2 topic list
+```
+
+(`ros2 daemon stop` throws away an old discovery daemon that still runs with the previous settings.) To keep the settings, add the `source` and the three `export` lines to that computer's `~/.bashrc`. Use `ROS_DOMAIN_ID=100` for a `mujoco` or `isaac` stack.
+
+**5. If nothing shows up although both use Cyclone on the same domain:** the network probably drops multicast (common on Wi-Fi and managed networks). Then switch both sides to unicast discovery, where each side is told the other's address:
+- the other computer's `~/cyclone.xml`: `<AllowMulticast>false</AllowMulticast>`, and in `<Discovery>` replace `<ParticipantIndex>none</ParticipantIndex>` with `<ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>30</MaxAutoParticipantIndex><Peers><Peer address="IP_OF_YOUR_COMPUTER"/></Peers>`;
+- your stack: a copy of `config/cyclone_isaac.xml` (that file already uses unicast) with `<Peer address="IP_OF_THE_OTHER_COMPUTER"/>` in place of `localhost`, saved as for example `config/cyclone_lan.xml`, and the stack started with it: `RMW=cyclone ROS_NETWORK_INTERFACE=enp3s0 CYCLONE_CONFIG=cyclone_lan.xml ./fr3 up real`.
+
+This unicast variant is not tested between two computers here (it is the set-up that made our container and Isaac Sim find each other on one machine).
+
+### Notes
+
+- Some topics use message types from packages that a plain ROS 2 install may not have (the controller introspection topics, for example). The topic is listed but cannot be printed. This repository's image has them.
+- Allow UDP between the two computers in the firewall. If the list stays empty on Wi-Fi, use a cable.
+- Anyone on the same domain can also publish to the arm's topics (`/target_pose` and the others). Tell the other person to use only `topic list`, `echo`, `hz` and `info`, and never to run `pub`, `./fr3 setk`, `./fr3 vr` or `./fr3 up` on that domain. To share data without that risk, send a recording from `data/logs/`.
+- Set `RMW` in `.env` (section 5) to make your choice permanent.
