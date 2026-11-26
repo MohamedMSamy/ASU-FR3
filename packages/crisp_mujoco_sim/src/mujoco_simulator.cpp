@@ -103,6 +103,106 @@ void MuJoCoSimulator::updateRobotState()
     rs.O_T_EE[4 * col + 3] = 0.0;
   }
   rs.O_T_EE[12] = p[0]; rs.O_T_EE[13] = p[1]; rs.O_T_EE[14] = p[2]; rs.O_T_EE[15] = 1.0;
+
+  // ---- the other fields of franka::RobotState (2026-11-26). Groups: (1) the same quantity exists in the sim; (2) taken from the
+  // model, matches the real arm if Desk's end-effector preset is the standard Franka Hand; (3) status while an external torque
+  // controller runs; (4) GUESS for torque control (no position command exists): set to the measured value until a recorded real
+  // robot_state message shows what libfranka reports there.
+  // (1) elbow = {q3, sign(q4)} (libfranka's definition); time since the start
+  rs.elbow[0] = rs.q[2];
+  rs.elbow[1] = (rs.q[3] < 0.0) ? -1.0 : 1.0;
+  rs.time = franka::Duration(static_cast<uint64_t>(d->time * 1000.0));
+  // (3) status
+  rs.robot_mode = franka::RobotMode::kMove;
+  rs.control_command_success_rate = 1.0;
+  // (4) guesses: desired / commanded = measured; motor side = link side (the sim has no joint elasticity)
+  rs.O_T_EE_d = rs.O_T_EE;
+  rs.O_T_EE_c = rs.O_T_EE;
+  rs.q_d = rs.q;
+  rs.dq_d = rs.dq;
+  rs.theta = rs.q;
+  rs.dtheta = rs.dq;
+  rs.elbow_d = rs.elbow;
+  rs.elbow_c = rs.elbow;
+  // (2) frames: F_T_EE = flange to TCP, from the model; NE = EE (no extra end effector); EE_T_K = identity (Desk default)
+  static const std::array<double, 16> kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  rs.EE_T_K = kIdentity;
+  rs.NE_T_EE = kIdentity;
+  if (flange_site >= 0)
+  {
+    const mjtNum * Rf = d->site_xmat + 9 * flange_site;
+    const mjtNum * pf = d->site_xpos + 3 * flange_site;
+    mjtNum Rrel[9], dp[3], prel[3];
+    mju_mulMatTMat(Rrel, Rf, R, 3, 3, 3);   // Rf^T R
+    mju_sub3(dp, p, pf);
+    mju_mulMatTVec(prel, Rf, dp, 3, 3);     // Rf^T (p - pf)
+    for (int col = 0; col < 3; ++col)
+    {
+      for (int row = 0; row < 3; ++row)
+      {
+        rs.F_T_EE[4 * col + row] = Rrel[3 * row + col];
+      }
+      rs.F_T_EE[4 * col + 3] = 0.0;
+    }
+    rs.F_T_EE[12] = prel[0]; rs.F_T_EE[13] = prel[1]; rs.F_T_EE[14] = prel[2]; rs.F_T_EE[15] = 1.0;
+    rs.F_T_NE = rs.F_T_EE;
+    // (2) end-effector mass, centre of mass (flange frame) and inertia about it (flange frame): the hand's subtree, fingers included
+    if (hand_body >= 0)
+    {
+      const double mass = m->body_subtreemass[hand_body];
+      const mjtNum * c = d->subtree_com + 3 * hand_body;
+      mjtNum Iw[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      for (int b = hand_body; b < m->nbody; ++b)
+      {
+        int a = b;
+        while (a > hand_body)
+        {
+          a = m->body_parentid[a];
+        }
+        if (a != hand_body)
+        {
+          continue;   // not in the hand's subtree
+        }
+        const mjtNum * Ri = d->ximat + 9 * b;
+        const mjtNum * Id = m->body_inertia + 3 * b;
+        mjtNum r[3];
+        mju_sub3(r, d->xipos + 3 * b, c);
+        const double mb = m->body_mass[b], rr = mju_dot3(r, r);
+        for (int i = 0; i < 3; ++i)
+        {
+          for (int j = 0; j < 3; ++j)
+          {
+            double rot = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+              rot += Ri[3 * i + k] * Id[k] * Ri[3 * j + k];   // R diag(I) R^T
+            }
+            Iw[3 * i + j] += rot + mb * ((i == j ? rr : 0.0) - r[i] * r[j]);
+          }
+        }
+      }
+      mjtNum tmp[9], If[9], dc[3], cf[3];
+      mju_mulMatTMat(tmp, Rf, Iw, 3, 3, 3);   // Rf^T Iw
+      mju_mulMatMat(If, tmp, Rf, 3, 3, 3);    // Rf^T Iw Rf
+      mju_sub3(dc, c, pf);
+      mju_mulMatTVec(cf, Rf, dc, 3, 3);
+      rs.m_ee = mass;
+      rs.m_total = mass;                       // no load: the payload is a Desk setting, not in the model
+      rs.m_load = 0.0;
+      for (int i = 0; i < 3; ++i)
+      {
+        rs.F_x_Cee[i] = cf[i];
+        rs.F_x_Ctotal[i] = cf[i];
+        rs.F_x_Cload[i] = 0.0;
+        for (int j = 0; j < 3; ++j)
+        {
+          rs.I_ee[3 * j + i] = If[3 * i + j];  // column-major
+          rs.I_total[3 * j + i] = If[3 * i + j];
+          rs.I_load[3 * j + i] = 0.0;
+        }
+      }
+    }
+  }
   // the TCP wrench that explains tau: least squares of J^T F = tau, F = (J J^T)^-1 J tau (J = 6 x 7 at the TCP, base frame)
   mj_jacSite(m, d, jacp.data(), jacr.data(), tcp_site);
   mjtNum J[6 * 7], A[36], b[6], F[6];
@@ -250,6 +350,8 @@ bool MuJoCoSimulator::buildMapping(const rclcpp::Logger & logger)
   }
   robot_root = m->body_rootid[m->jnt_bodyid[mj_name2id(m, mjOBJ_JOINT, joint_names[0].c_str())]];
   tcp_site = mj_name2id(m, mjOBJ_SITE, "hand_tcp");
+  flange_site = mj_name2id(m, mjOBJ_SITE, "attachment_site");
+  hand_body = mj_name2id(m, mjOBJ_BODY, "hand");
   if (tcp_site < 0)
   {
     RCLCPP_WARN(logger, "no site 'hand_tcp' in the model: the emulated external wrench stays zero (the joint torques still work)");

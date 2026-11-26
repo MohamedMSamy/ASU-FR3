@@ -66,6 +66,8 @@ public:
   franka::RobotState robot_state_sim{};
   int robot_root = -1;
   int tcp_site = -1;
+  int flange_site = -1;   // site "attachment_site" on link 7 (the flange frame F)
+  int hand_body = -1;     // body "hand" (its subtree, fingers included, is the end effector's mass and inertia)
   void updateRobotState();
   void readRobotState(franka::RobotState & out);
 
