@@ -464,7 +464,7 @@ Commands:
 
 ### 16: Franka Hand (`16_gripper.py`)
 
-Open, close or toggle the hand (the same as `./fr3 gripper`). It reads the width first, so toggle always does the opposite and open on an open hand does nothing. Real stack only: in the sim `status` works and open/close say there is no action server. The hand closes at the given force without checking what is between the fingers.
+Open, close or toggle the hand (the same as `./fr3 gripper`). It reads the width first, so toggle always does the opposite and open on an open hand does nothing. Works on the real arm and in the sim with a v3 scene (`FR3_SCENE=scene_fric_gravcomp_v3.xml ./fr3 up mujoco`, then `./fr3 gripper mujoco ...`); older scenes have no fingers and every action fails. The hand closes at the given force without checking what is between the fingers.
 
 Commands:
 

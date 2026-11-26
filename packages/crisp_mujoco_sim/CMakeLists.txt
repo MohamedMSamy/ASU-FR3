@@ -18,6 +18,7 @@ find_package(ament_cmake REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(std_msgs REQUIRED)   # the simulated hand's command and state topics
 find_package(Franka REQUIRED)   # franka::RobotState for the emulated fr3/robot_state interface
 
 set(MUJOCO_DIR "$ENV{HOME}/mujoco-$ENV{MUJOCO_VERSION}") # CI setting
@@ -86,6 +87,7 @@ target_link_libraries(mujoco_simulator PUBLIC
 
 ament_target_dependencies(mujoco_simulator PUBLIC
   rclcpp
+  std_msgs
 )
 
 

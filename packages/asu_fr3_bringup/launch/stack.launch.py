@@ -283,7 +283,23 @@ def generate_launch_description():
                     "namespace": arm_prefix,
                 }.items(),
                 condition=IfCondition(
-                    PythonExpression(["'", load_gripper, "' == 'true' and '", mode, "' != 'isaac'"])
+                    PythonExpression(["'", load_gripper, "' == 'true' and '", mode, "' == 'real'"])
+                ),
+            ),
+            # mujoco mode: the same interface (name, actions, joint_states) on the simulated fingers; scenes without a hand get the
+            # old fake behaviour (constant width, actions fail)
+            Node(
+                package="asu_fr3_bringup",
+                executable="mujoco_gripper",
+                name="franka_gripper",
+                namespace=arm_prefix,
+                output="screen",
+                parameters=[
+                    {"arm_id": arm_id},
+                    PathJoinSubstitution([FindPackageShare("franka_gripper"), "config", "franka_gripper_node.yaml"]),
+                ],
+                condition=IfCondition(
+                    PythonExpression(["'", load_gripper, "' == 'true' and '", mode, "' == 'mujoco'"])
                 ),
             ),
             Node(

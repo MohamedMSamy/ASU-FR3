@@ -18,7 +18,7 @@
 #   ./fr3 build                               build the image from the Dockerfile in this folder (the first time: about an hour)
 #   ./fr3 urdf [--keep-ros2-control]          export a plain URDF + meshes to ./data/urdf (for Isaac Sim, MoveIt, ...)
 #   ./fr3 ctl [mode] [verb ...]               ros2 control inside the container (default: list_controllers)
-#   ./fr3 gripper [mode] [open|close|toggle|move W|status] [options]   Franka Hand; no argument = toggle; real stack only (./fr3 gripper --help)
+#   ./fr3 gripper [mode] [open|close|toggle|move W|status] [options]   Franka Hand; no argument = toggle; real, or mujoco with a v3 scene (./fr3 gripper --help)
 #   ./fr3 ros2 [mode] <args>                  ANY ros2 command inside the container, e.g. ./fr3 ros2 topic info /target_pose -v
 #   ./fr3 exec [mode] <command ...>           ANY command inside the container (python3, bash -c '...', ls, ...), ROS and DDS ready
 set -euo pipefail

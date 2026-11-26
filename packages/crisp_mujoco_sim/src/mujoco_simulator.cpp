@@ -7,6 +7,8 @@
 #include <iostream>
 #include <memory>
 #include <ostream>
+#include <thread>
+#include <rclcpp/executors/single_threaded_executor.hpp>
 #include <rclcpp/duration.hpp>
 #include <rclcpp/logger.hpp>
 #include <rclcpp/logging.hpp>
@@ -44,6 +46,124 @@ void MuJoCoSimulator::controlCBImplTorque([[maybe_unused]] const mjModel * m, mj
     const double r = v / fric_vs[i];
     d->qfrc_applied[dof_adr[i]] = sgn * (fric_fs[i] - fric_fc[i]) * (1.0 - std::exp(-r * r));
   }
+  controlHand(m, d);
+}
+
+void MuJoCoSimulator::controlHand(const mjModel * m, mjData * d)
+{
+  if (hand_act < 0)
+  {
+    return;
+  }
+  double target, speed, fmax;
+  bool fresh;
+  {
+    std::lock_guard<std::mutex> lock(hand_mutex);
+    target = hand_target;
+    speed = hand_speed;
+    fmax = hand_fmax;
+    fresh = hand_new_cmd;
+    hand_new_cmd = false;
+  }
+  const double w = d->qpos[hand_q1] + d->qpos[hand_q2];
+  const double wd = d->qvel[hand_d1] + d->qvel[hand_d2];
+  if (fresh)
+  {
+    hand_ref = w;   // every new command starts its ramp from where the fingers are
+  }
+  const double step = speed * m->opt.timestep;
+  double dref = 0.0;
+  if (hand_ref > target + step)
+  {
+    hand_ref -= step;
+    dref = -speed;
+  }
+  else if (hand_ref < target - step)
+  {
+    hand_ref += step;
+    dref = speed;
+  }
+  else
+  {
+    hand_ref = target;
+  }
+  double u = hand_kp * (w - hand_ref) + hand_kd * (wd - dref);   // positive = closing
+  u = std::max(-fmax, std::min(fmax, u));
+  d->ctrl[hand_act] = u;
+  std::lock_guard<std::mutex> lock(hand_mutex);
+  hand_width = w;
+  hand_rate = wd;
+  hand_force = u;
+  hand_ref_out = hand_ref;
+}
+
+bool MuJoCoSimulator::buildHand(const rclcpp::Logger & logger)
+{
+  hand_act = mj_name2id(m, mjOBJ_ACTUATOR, "fr3_hand_motor");
+  const int j1 = mj_name2id(m, mjOBJ_JOINT, "fr3_finger_joint1");
+  const int j2 = mj_name2id(m, mjOBJ_JOINT, "fr3_finger_joint2");
+  if (hand_act < 0 || j1 < 0 || j2 < 0)
+  {
+    hand_act = -1;
+    RCLCPP_INFO(logger, "hand: no fr3_hand_motor / fr3_finger_joint1/2 in the model, no simulated hand (the fingers stay as the model sets them)");
+    return true;
+  }
+  hand_q1 = m->jnt_qposadr[j1];
+  hand_q2 = m->jnt_qposadr[j2];
+  hand_d1 = m->jnt_dofadr[j1];
+  hand_d2 = m->jnt_dofadr[j2];
+  const int g = mj_name2id(m, mjOBJ_NUMERIC, "hand_gains");
+  if (g >= 0)
+  {
+    if (m->numeric_size[g] != 2 || !(m->numeric_data[m->numeric_adr[g]] > 0.0) || m->numeric_data[m->numeric_adr[g] + 1] < 0.0)
+    {
+      RCLCPP_ERROR(logger, "<numeric name=\"hand_gains\"> needs data=\"kp kd\" with kp > 0, kd >= 0");
+      return false;
+    }
+    hand_kp = m->numeric_data[m->numeric_adr[g]];
+    hand_kd = m->numeric_data[m->numeric_adr[g] + 1];
+  }
+  hand_target = hand_ref = d ? d->qpos[hand_q1] + d->qpos[hand_q2] : 0.08;
+  RCLCPP_INFO_STREAM(logger, "hand: fingers simulated (actuator fr3_hand_motor, force range " << m->actuator_ctrlrange[2 * hand_act] << " to "
+                     << m->actuator_ctrlrange[2 * hand_act + 1] << " N per finger), kp " << hand_kp << " N/m, kd " << hand_kd
+                     << " N s/m; topics /mujoco_hand/command and /mujoco_hand/state");
+  return true;
+}
+
+void MuJoCoSimulator::startHandNode()
+{
+  if (hand_act < 0)
+  {
+    return;
+  }
+  hand_node = rclcpp::Node::make_shared("mujoco_hand");
+  hand_pub = hand_node->create_publisher<std_msgs::msg::Float64MultiArray>("/mujoco_hand/state", 10);
+  hand_sub = hand_node->create_subscription<std_msgs::msg::Float64MultiArray>(
+    "/mujoco_hand/command", 10, [this](const std_msgs::msg::Float64MultiArray & msg) {
+      if (msg.data.size() != 3 || !(msg.data[1] > 0.0) || msg.data[2] < 0.0)
+      {
+        RCLCPP_WARN(hand_node->get_logger(), "/mujoco_hand/command needs [target width, speed > 0, max force >= 0]; ignored");
+        return;
+      }
+      std::lock_guard<std::mutex> lock(hand_mutex);
+      hand_target = msg.data[0];
+      hand_speed = msg.data[1];
+      hand_fmax = msg.data[2];
+      hand_new_cmd = true;
+    });
+  hand_timer = hand_node->create_wall_timer(std::chrono::milliseconds(5), [this]() {
+    std_msgs::msg::Float64MultiArray s;
+    {
+      std::lock_guard<std::mutex> lock(hand_mutex);
+      s.data = {hand_width, hand_rate, hand_force, hand_ref_out};
+    }
+    hand_pub->publish(s);
+  });
+  std::thread([node = hand_node]() {
+    rclcpp::executors::SingleThreadedExecutor ex;
+    ex.add_node(node);
+    ex.spin();
+  }).detach();
 }
 
 void MuJoCoSimulator::updateRobotState()
@@ -406,6 +526,13 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
   {
     mju_copy(d->qpos, m->key_qpos, m->nq);
   }
+  if (!buildHand(logger))
+  {
+    RCLCPP_ERROR(logger, "Could not start the simulation: hand numerics wrong (see above)");
+    state_mutex.unlock();
+    return 1;
+  }
+  startHandNode();
 
   // Initialize buffers for ROS2-control: one entry per ros2_control joint.
   const size_t n = joint_names.size();

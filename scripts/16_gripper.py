@@ -13,8 +13,8 @@ hand (or "close" on a closed one) does nothing and says so.
   ./fr3 gripper close --dry-run      print what would be sent, send nothing
   ./fr3 run fake 16_gripper.py       rehearsal: a fake hand remembered in /tmp, no ROS
 
-The hand only works in the real stack (franka_gripper_node with its action servers). In the mujoco mode a fake hand node publishes a constant
-width (0.07 m) and no action servers exist: `status` works, open/close fail with "no action server". Isaac mode has no hand node at all. The hand width is the sum of the two finger positions on franka_gripper/joint_states: 0.08 m is fully open.
+Real stack: franka_gripper_node. Mujoco mode: the node mujoco_gripper offers the same actions on the simulated fingers when the scene
+has them (the v3 models); with an older scene (no fingers) it publishes a constant width (0.07 m) and every action fails. Isaac mode has no hand node. The hand width is the sum of the two finger positions on franka_gripper/joint_states: 0.08 m is fully open.
 "Open" means width above --open-above (0.07 m, the same threshold crisp_py uses); anything below counts as closed, also a hand
 that holds a part.
 
@@ -189,8 +189,6 @@ def main():
         ok, err = send(goal, a.timeout)
         w2 = hand.read_width(1.0, fresh=True)
         print(("done" if ok else f"FAILED: {err}") + (f", width now {w2:.4f} m" if w2 is not None else ""))
-        if not ok and "no action server" in err:
-            print("(in the mujoco mode the hand is a fake that only publishes a width; the action servers exist in the real stack)")
         if not ok:
             sys.exit(1)
     finally:

@@ -9,6 +9,7 @@
 #include <franka/robot_state.h>
 #include <mujoco/mujoco.h>
 #include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/float64_multi_array.hpp>
 
 namespace crisp_mujoco_sim
 {
@@ -70,6 +71,27 @@ public:
   int hand_body = -1;     // body "hand" (its subtree, fingers included, is the end effector's mass and inertia)
   void updateRobotState();
   void readRobotState(franka::RobotState & out);
+
+  // Simulated Franka Hand (only if the model has joints fr3_finger_joint1/2 and the actuator fr3_hand_motor, ctrl = closing force
+  // per finger). A finger controller runs every physics step: a reference width moves towards the target at the commanded speed,
+  // and the force per finger kp (w - ref) + kd (dw - dref) is capped at the commanded maximum force. When an object blocks the
+  // fingers the force rises to the cap and stays there (a grasp). Max force 0 = no force (the finger springs alone).
+  // ROS side: /mujoco_hand/command [target width m, speed m/s, max force N], /mujoco_hand/state [width, width rate, force, reference]
+  // at 200 Hz. The franka_gripper actions on top of it are the node asu_fr3_bringup/mujoco_gripper.
+  int hand_act = -1, hand_q1 = -1, hand_q2 = -1, hand_d1 = -1, hand_d2 = -1;
+  double hand_kp = 2000.0, hand_kd = 60.0;          // N/m and N s/m per finger (model numeric "hand_gains" data="kp kd" overrides)
+  std::mutex hand_mutex;
+  double hand_target = 0.08, hand_speed = 0.1, hand_fmax = 0.0;   // command
+  bool hand_new_cmd = false;
+  double hand_ref = 0.08;                                           // sim thread only
+  double hand_width = 0.0, hand_rate = 0.0, hand_force = 0.0, hand_ref_out = 0.0;  // state
+  rclcpp::Node::SharedPtr hand_node;
+  rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr hand_pub;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr hand_sub;
+  rclcpp::TimerBase::SharedPtr hand_timer;
+  bool buildHand(const rclcpp::Logger & logger);
+  void startHandNode();
+  void controlHand(const mjModel * m, mjData * d);
 
   // Buffers for data exchange with ROS2-control (one entry per ros2_control joint)
   std::vector<double> eff_cmd;

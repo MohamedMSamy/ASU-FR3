@@ -30,6 +30,7 @@ setup(
             "target_publisher = asu_fr3_bringup.target_publisher:main",
             "crisp_py_franka_hand_adapter = asu_fr3_bringup.crisp_py_franka_hand_adapter:main",
             "mujoco_isaac_bridge = asu_fr3_bringup.mujoco_isaac_bridge:main",
+            "mujoco_gripper = asu_fr3_bringup.mujoco_gripper:main",
             "target_viz = asu_fr3_bringup.target_viz:main",
         ],
     },
