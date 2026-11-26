@@ -42,6 +42,15 @@ Simulator::CallbackReturn Simulator::on_init(const hardware_interface::HardwareI
   // Let the thread's destructor clean-up all resources
   // once users close the simulation window.
   m_mujoco_model = info_.hardware_parameters["mujoco_model"];
+  {
+    // the simulator maps every ros2_control joint to the MuJoCo joint and actuator of the same name
+    std::vector<std::string> names;
+    for (const auto & joint : info_.joints)
+    {
+      names.push_back(joint.name);
+    }
+    MuJoCoSimulator::getInstance().setJointNames(names);
+  }
   m_simulation = std::thread(MuJoCoSimulator::simulate, m_mujoco_model);
   m_simulation.detach();
 

@@ -37,7 +37,17 @@ public:
   mjModel * m = NULL;  // MuJoCo model
   mjData * d = NULL;   // MuJoCo data
 
-  // Buffers for data exchange with ROS2-control
+  // Name-based mapping between the ros2_control joints and the MuJoCo model (set before simulate()).
+  // Entry i belongs to joint_names[i]: its qpos address, dof address and the one actuator that drives it.
+  // Anything else in the model (free objects, other joints, other actuators) is left alone.
+  std::vector<std::string> joint_names;
+  std::vector<int> qpos_adr;
+  std::vector<int> dof_adr;
+  std::vector<int> act_id;
+  void setJointNames(const std::vector<std::string> & names);
+  bool buildMapping(const rclcpp::Logger & logger);
+
+  // Buffers for data exchange with ROS2-control (one entry per ros2_control joint)
   std::vector<double> eff_cmd;
   std::vector<double> pos_state;
   std::vector<double> vel_state;

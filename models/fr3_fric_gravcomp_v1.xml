@@ -145,8 +145,8 @@
                       <!-- Franka Hand, welded open (fingers fixed at 0.04 m each). Numbers from
                            franka_description 2.2.0: end_effectors/franka_hand/inertials.yaml and
                            end_effectors/common/franka_hand.xacro. The hand frame is the flange frame
-                           rotated -45 deg about z (rpy_ee 0 0 -pi/4). No joints are added on purpose: the
-                           MuJoCo plugin sizes its state arrays by the number of actuators (7). -->
+                           rotated -45 deg about z (rpy_ee 0 0 -pi/4). No finger joints yet. Since 2026-11-26 the MuJoCo plugin maps the
+                           ros2_control joints by name, so extra joints, actuators and free objects no longer shift the arm. -->
                       <body name="hand" gravcomp="1" pos="0 0 0.107" quat="0.9238795 0 0 -0.3826834">
                         <inertial pos="-0.0000376 0.0119128 0.020726" mass="0.6544"
                           fullinertia="0.00186 0.00030 0.00174 0 0 -0.00002"/>

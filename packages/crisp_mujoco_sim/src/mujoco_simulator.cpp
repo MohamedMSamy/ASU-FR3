@@ -22,11 +22,69 @@ void MuJoCoSimulator::controlCBImplTorque([[maybe_unused]] const mjModel * m, mj
 {
   command_mutex.lock();
 
-  for (size_t i = 0; i < eff_cmd.size(); ++i)
+  // torque control, through the actuator that drives each ros2_control joint (found by name in buildMapping)
+  for (size_t i = 0; i < eff_cmd.size() && i < act_id.size(); ++i)
   {
-    d->ctrl[i] = eff_cmd[i];  // torque control
+    d->ctrl[act_id[i]] = eff_cmd[i];
   }
   command_mutex.unlock();
+}
+
+void MuJoCoSimulator::setJointNames(const std::vector<std::string> & names)
+{
+  joint_names = names;
+}
+
+bool MuJoCoSimulator::buildMapping(const rclcpp::Logger & logger)
+{
+  qpos_adr.clear();
+  dof_adr.clear();
+  act_id.clear();
+  if (joint_names.empty())
+  {
+    RCLCPP_ERROR(logger, "No ros2_control joints given to the simulator");
+    return false;
+  }
+  for (const auto & name : joint_names)
+  {
+    const int jid = mj_name2id(m, mjOBJ_JOINT, name.c_str());
+    if (jid < 0)
+    {
+      RCLCPP_ERROR_STREAM(logger, "Joint '" << name << "' is not in the MuJoCo model");
+      return false;
+    }
+    if (m->jnt_type[jid] != mjJNT_HINGE && m->jnt_type[jid] != mjJNT_SLIDE)
+    {
+      RCLCPP_ERROR_STREAM(logger, "Joint '" << name << "' is not a hinge or slide joint (one degree of freedom needed)");
+      return false;
+    }
+    int found = -1, count = 0;
+    for (int a = 0; a < m->nu; ++a)
+    {
+      if (m->actuator_trntype[a] == mjTRN_JOINT && m->actuator_trnid[2 * a] == jid)
+      {
+        found = a;
+        ++count;
+      }
+    }
+    if (count != 1)
+    {
+      RCLCPP_ERROR_STREAM(logger, "Joint '" << name << "' needs exactly one actuator in the MuJoCo model, found " << count);
+      return false;
+    }
+    qpos_adr.push_back(m->jnt_qposadr[jid]);
+    dof_adr.push_back(m->jnt_dofadr[jid]);
+    act_id.push_back(found);
+    const char * aname = mj_id2name(m, mjOBJ_ACTUATOR, found);
+    RCLCPP_INFO_STREAM(logger, "mapping: " << name << " -> qpos " << m->jnt_qposadr[jid] << ", dof " << m->jnt_dofadr[jid]
+                       << ", actuator " << found << " (" << (aname ? aname : "unnamed") << ")");
+  }
+  if (static_cast<int>(act_id.size()) < m->nu)
+  {
+    RCLCPP_INFO_STREAM(logger, "mapping: " << (m->nu - static_cast<int>(act_id.size()))
+                       << " actuator(s) of the model are not driven by ros2_control (their ctrl stays as the model sets it)");
+  }
+  return true;
 }
 
 int MuJoCoSimulator::simulate(const std::string & model_xml)
@@ -48,20 +106,30 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
   {
     RCLCPP_ERROR_STREAM(logger, "Could not start the simulation: "  << error);
     /*mju_error_s("Load model error: %s", error);*/
+    state_mutex.unlock();
+    return 1;
+  }
+  if (!buildMapping(logger))
+  {
+    RCLCPP_ERROR(logger, "Could not start the simulation: the ros2_control joints do not match the MuJoCo model (see above)");
+    state_mutex.unlock();
     return 1;
   }
 
   RCLCPP_INFO_STREAM(logger, "Creating data for simulation");
-  // Set initial state with the keyframe mechanism from xml
+  // Set initial state with the keyframe mechanism from xml (the first keyframe, if the model has one)
   d = mj_makeData(m);
-  mju_copy(d->qpos, m->key_qpos, m->nq);
+  if (m->nkey > 0)
+  {
+    mju_copy(d->qpos, m->key_qpos, m->nq);
+  }
 
-  // Initialize buffers for ROS2-control.
-  pos_state.resize(m->nu);
-  vel_state.resize(m->nu);
-  eff_state.resize(m->nu);
-
-  eff_cmd.resize(m->nv);
+  // Initialize buffers for ROS2-control: one entry per ros2_control joint.
+  const size_t n = joint_names.size();
+  pos_state.assign(n, 0.0);
+  vel_state.assign(n, 0.0);
+  eff_state.assign(n, 0.0);
+  eff_cmd.assign(n, 0.0);
 
   RCLCPP_INFO_STREAM(logger, "Syncing states.");
   syncStates();
@@ -116,11 +184,15 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
 void MuJoCoSimulator::read(std::vector<double> & pos, std::vector<double> & vel,
                            std::vector<double> & eff)
 {
+  // Copy element by element: the caller's vectors are what the ros2_control state interfaces point at, so they must never be resized here.
   if (state_mutex.try_lock())
   {
-    pos = pos_state;
-    vel = vel_state;
-    eff = eff_state;
+    for (size_t i = 0; i < pos.size() && i < pos_state.size(); ++i)
+    {
+      pos[i] = pos_state[i];
+      vel[i] = vel_state[i];
+      eff[i] = eff_state[i];
+    }
     state_mutex.unlock();
   }
 }
@@ -129,18 +201,21 @@ void MuJoCoSimulator::write(const std::vector<double> & eff)
 {
   if (command_mutex.try_lock())
   {
-    eff_cmd = eff;
+    for (size_t i = 0; i < eff.size() && i < eff_cmd.size(); ++i)
+    {
+      eff_cmd[i] = eff[i];
+    }
     command_mutex.unlock();
   }
 }
 
 void MuJoCoSimulator::syncStates()
 {
-  for (auto i = 0; i < m->nu; ++i)
+  for (size_t i = 0; i < qpos_adr.size(); ++i)
   {
-    pos_state[i] = d->qpos[i];
-    vel_state[i] = d->qvel[i];
-    eff_state[i] = d->qfrc_actuator[i];
+    pos_state[i] = d->qpos[qpos_adr[i]];
+    vel_state[i] = d->qvel[dof_adr[i]];
+    eff_state[i] = d->qfrc_actuator[dof_adr[i]];
   }
 }
 
