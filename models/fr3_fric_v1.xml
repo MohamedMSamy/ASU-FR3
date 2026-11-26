@@ -148,8 +148,12 @@
                            rotated -45 deg about z (rpy_ee 0 0 -pi/4). No finger joints yet. Since 2026-11-26 the MuJoCo plugin maps the
                            ros2_control joints by name, so extra joints, actuators and free objects no longer shift the arm. -->
                       <body name="hand" pos="0 0 0.107" quat="0.9238795 0 0 -0.3826834">
-                        <inertial pos="-0.0000376 0.0119128 0.020726" mass="0.6544"
-                          fullinertia="0.00186 0.00030 0.00174 0 0 -0.00002"/>
+                        <!-- Inertial set 2026-11-26 so that hand + both fingers equal Desk's Franka Hand preset (Settings > End Effector):
+                             mass 0.73 kg, centre of mass (-0.01, 0, 0.03) m and inertia diag(0.001, 0.0025, 0.0017) kg m^2, both in the
+                             flange frame. The fingers keep their franka_description values; the hand body takes the rest.
+                             Was: pos -0.0000376 0.0119128 0.020726, mass 0.6544, fullinertia 0.00186 0.00030 0.00174 0 0 -0.00002. -->
+                        <inertial pos="-0.0076837 -0.0076837 0.0256365" mass="0.671800"
+                          fullinertia="0.0013915 0.0015693 0.0015123 -0.0007468 0.0000225 0.0000225"/>
                         <geom mesh="hand_0" material="white" class="visual"/>
                         <geom mesh="hand_1" material="gray" class="visual"/>
                         <geom mesh="hand_2" material="black" class="visual"/>
