@@ -161,6 +161,17 @@ Visualization Manager:
       Reliability Policy: Reliable
       Value: /fr3_target_markers
     Value: true
+  - Class: rviz_default_plugins/MarkerArray
+    Enabled: true
+    Name: Sim objects (MuJoCo)
+    Namespaces: {}
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /mujoco/object_markers
+    Value: true
   - Class: rviz_default_plugins/InteractiveMarkers
     Enable Transparency: true
     Enabled: true

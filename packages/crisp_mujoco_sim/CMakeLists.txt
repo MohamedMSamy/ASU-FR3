@@ -19,6 +19,9 @@ find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)   # the simulated hand's command and state topics
+find_package(tf2_msgs REQUIRED)   # the free objects' poses on /tf
+find_package(geometry_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)   # RViz markers of the scene's objects
 find_package(Franka REQUIRED)   # franka::RobotState for the emulated fr3/robot_state interface
 
 set(MUJOCO_DIR "$ENV{HOME}/mujoco-$ENV{MUJOCO_VERSION}") # CI setting
@@ -88,6 +91,9 @@ target_link_libraries(mujoco_simulator PUBLIC
 ament_target_dependencies(mujoco_simulator PUBLIC
   rclcpp
   std_msgs
+  tf2_msgs
+  geometry_msgs
+  visualization_msgs
 )
 
 

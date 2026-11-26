@@ -3,6 +3,7 @@
 # Builds a scene with a 12 mm peg (50 g) standing on a small table, starts a mujoco stack with it, and drives the hand with the
 # same commands as on the real arm (./fr3 gripper mujoco ...): open, close on nothing (must fail a 12 mm grasp), move to 40 mm,
 # then lowers the hand around the peg, grasps it (20 N), lifts it 10 cm (the width must stay at the peg's), and releases it.
+# The peg's height is read from /tf (base -> object/peg, published by the plugin): on the table, 10 cm up with the lift, down again.
 #   tools/check_gripper.sh       (stops any mujoco stack, about 3 minutes, stops it again; the generated scene is deleted at the end)
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 FAIL=0
@@ -37,6 +38,7 @@ sleep 5
 grep -q "hand: fingers simulated" "$STACK_LOG" && ok "plugin: fingers simulated" || bad "plugin: fingers simulated" "no 'hand: fingers simulated' line in the stack log"
 g() { timeout 40 ./fr3 gripper mujoco "$@" 2>&1; }
 width() { g status | sed -n 's/^hand width \([0-9.]*\) m.*/\1/p'; }
+peg_z() { timeout 4 ./fr3 ros2 sim topic echo /tf 2>/dev/null | grep -m1 -A8 "child_frame_id: object/peg" | sed -n 's/^ *z: \(-\?[0-9.e-]*\)$/\1/p' | head -1; }
 inrange() { python3 -c "import sys; w=float('${1:-nan}'); sys.exit(0 if $2 <= w <= $3 else 1)" 2>/dev/null; }
 
 # 1. open (from the model's open position: "already open" or done), width about 80 mm
@@ -49,6 +51,9 @@ out=$(g move 0.04); w=$(width)
 grep -q "^done" <<<"$out" && inrange "$w" 0.0393 0.0407 && ok "move to 40 mm: width $w m" || bad "move 40 mm" "$(tail -1 <<<"$out"), width '$w'"
 g open >/dev/null
 
+# 0. object pose: the peg stands on the table (centre 0.33 m)
+grep -q "objects: 1 free body, poses on /tf" "$STACK_LOG" && ok "plugin: 1 free object published" || bad "plugin: objects" "$(grep -m1 'objects:' "$STACK_LOG" | sed 's/.*\] //')"
+z0=$(peg_z); inrange "$z0" 0.327 0.333 && ok "peg on the table: z $z0 m" || bad "peg pose on the table" "z '$z0'"
 # 4. grasp the peg: hand above it, lower around it, grasp 12 mm at 20 N (round peg on two pad columns: 11.3 to 12 mm)
 ./fr3 run sim 15 --xyz 0.45 0 0.42 --down --activate --yes >/dev/null 2>&1; sleep 2
 ./fr3 run sim 15 --xyz 0.45 0 0.335 --down --yes >/dev/null 2>&1; sleep 3
@@ -57,9 +62,12 @@ grep -q "^done" <<<"$out" && inrange "$w" 0.011 0.0123 && ok "peg grasp succeeds
 # 5. lift 10 cm and hold 5 s: a dropped peg would let the fingers close to 0
 ./fr3 run sim 15 --xyz 0.45 0 0.435 --down --yes >/dev/null 2>&1; sleep 5; w=$(width)
 inrange "$w" 0.011 0.0123 && ok "peg held after the lift, width $w m" || bad "peg held after the lift" "width '$w'"
+z1=$(peg_z); python3 -c "import sys; sys.exit(0 if abs(float('${z1:-nan}') - float('${z0:-nan}') - 0.10) < 0.006 else 1)" 2>/dev/null \
+  && ok "peg pose rose with the lift: z $z1 m" || bad "peg pose after the lift (expected about z0 + 0.10)" "z '$z1', before '$z0'"
 # 6. release
 out=$(g open); w=$(width)
 grep -q "^done" <<<"$out" && inrange "$w" 0.078 0.0805 && ok "release: width $w m" || bad "release" "$(tail -1 <<<"$out"), width '$w'"
+sleep 2; z2=$(peg_z); inrange "$z2" 0.0 0.34 && ok "peg fell after the release: z $z2 m" || bad "peg pose after the release" "z '$z2'"
 ./fr3 run sim 08 --yes >/dev/null 2>&1
 
 sleep 1; grep -q "^FAIL" "$LOG" && FAIL=1

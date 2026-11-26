@@ -607,6 +607,8 @@ Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspe
 
 **Sim replay of the real tests** `tools/sim_replay.sh run SUFFIX` (sim stack up; `FR3_SCENE=...` picks the model) replays the 2026-11-19 tests with the real runs' arguments, gains and start poses; `tools/sim_replay.sh compare SUFFIX` prints sim against real per test (`18_sim_vs_real.py`). About 40 minutes for the whole set; `--only NAME ...` for a few.
 
+**Play scene with objects (sim):** `tools/sim_scene.py --objects peg box24 box30 ball` writes `models/scene_play.xml` (a table and the objects; run it again to change them, `--help` for sizes and options), then `FR3_SCENE=scene_play.xml ./fr3 up mujoco --rviz`. RViz shows the objects; their poses are on `/tf` (`base -> object/<name>`). Grasp with `./fr3 gripper mujoco close --width 0.012 --force 20`. `tools/check_gripper.sh` tests the hand and the poses.
+
 **Regression tests:** `tools/check_rec.sh` (the recorder, about 1 minute) and `tools/check_heat.sh` (script 19, about 6 minutes). Both need `./fr3 up mujoco`, print PASS or FAIL per check, and delete their own files. Run them after changing `tools/rec_introspection.py` or `scripts/19_heat_cycle.py`.
 
 ## 5. Settings you can change

@@ -130,19 +130,158 @@ bool MuJoCoSimulator::buildHand(const rclcpp::Logger & logger)
   return true;
 }
 
-void MuJoCoSimulator::startHandNode()
+void MuJoCoSimulator::buildObjects(const rclcpp::Logger & logger)
 {
-  if (hand_act < 0)
+  obj_body.clear();
+  obj_frame.clear();
+  std::string list;
+  for (int b = 1; b < m->nbody; ++b)
+  {
+    if (m->body_jntnum[b] >= 1 && m->jnt_type[m->body_jntadr[b]] == mjJNT_FREE)
+    {
+      const char * name = mj_id2name(m, mjOBJ_BODY, b);
+      obj_body.push_back(b);
+      obj_frame.push_back(std::string("object/") + (name ? name : ("body" + std::to_string(b))));
+      list += " " + obj_frame.back();
+    }
+  }
+  obj_pose.assign(7 * obj_body.size(), 0.0);
+  mk_geom.clear();
+  for (int g = 0; g < m->ngeom; ++g)
+  {
+    const int b = m->geom_bodyid[g];
+    const int t = m->geom_type[g];
+    const bool shape = t == mjGEOM_BOX || t == mjGEOM_CYLINDER || t == mjGEOM_SPHERE || t == mjGEOM_CAPSULE;
+    if (shape && (b == 0 || std::find(obj_body.begin(), obj_body.end(), b) != obj_body.end()))
+    {
+      mk_geom.push_back(g);
+    }
+  }
+  mk_pose.assign(7 * mk_geom.size(), 0.0);
+  RCLCPP_INFO_STREAM(logger, "markers: " << mk_geom.size() << " geoms (objects and world boxes/cylinders/spheres) on /mujoco/object_markers");
+  RCLCPP_INFO_STREAM(logger, "objects: " << obj_body.size() << " free bod" << (obj_body.size() == 1 ? "y" : "ies")
+                     << (obj_body.empty() ? "" : ", poses on /tf (base -> object/<name>, 100 Hz):") << list);
+}
+
+void MuJoCoSimulator::copyObjectPoses()
+{
+  if (obj_body.empty() && mk_geom.empty())
   {
     return;
   }
-  hand_node = rclcpp::Node::make_shared("mujoco_hand");
-  hand_pub = hand_node->create_publisher<std_msgs::msg::Float64MultiArray>("/mujoco_hand/state", 10);
-  hand_sub = hand_node->create_subscription<std_msgs::msg::Float64MultiArray>(
+  std::lock_guard<std::mutex> lock(obj_mutex);
+  for (size_t i = 0; i < mk_geom.size(); ++i)
+  {
+    const int g = mk_geom[i];
+    for (int k = 0; k < 3; ++k)
+    {
+      mk_pose[7 * i + k] = d->geom_xpos[3 * g + k];
+    }
+    mju_mat2Quat(&mk_pose[7 * i + 3], d->geom_xmat + 9 * g);
+  }
+  for (size_t i = 0; i < obj_body.size(); ++i)
+  {
+    const int b = obj_body[i];
+    for (int k = 0; k < 3; ++k)
+    {
+      obj_pose[7 * i + k] = d->xpos[3 * b + k];
+    }
+    for (int k = 0; k < 4; ++k)
+    {
+      obj_pose[7 * i + 3 + k] = d->xquat[4 * b + k];
+    }
+  }
+}
+
+void MuJoCoSimulator::startSimNode()
+{
+  if (hand_act < 0 && obj_body.empty() && mk_geom.empty())
+  {
+    return;
+  }
+  sim_node = rclcpp::Node::make_shared("mujoco_sim");
+  if (!mk_geom.empty())
+  {
+    mk_pub = sim_node->create_publisher<visualization_msgs::msg::MarkerArray>("/mujoco/object_markers", 10);
+    mk_timer = sim_node->create_wall_timer(std::chrono::milliseconds(33), [this]() {
+      visualization_msgs::msg::MarkerArray arr;
+      const auto stamp = sim_node->now();
+      std::lock_guard<std::mutex> lock(obj_mutex);
+      for (size_t i = 0; i < mk_geom.size(); ++i)
+      {
+        const int g = mk_geom[i];
+        const double * sz = m->geom_size + 3 * g;
+        visualization_msgs::msg::Marker k;
+        k.header.stamp = stamp;
+        k.header.frame_id = "base";
+        k.ns = "mujoco";
+        k.id = g;
+        k.action = visualization_msgs::msg::Marker::ADD;
+        switch (m->geom_type[g])
+        {
+          case mjGEOM_BOX:
+            k.type = visualization_msgs::msg::Marker::CUBE;
+            k.scale.x = 2 * sz[0]; k.scale.y = 2 * sz[1]; k.scale.z = 2 * sz[2];
+            break;
+          case mjGEOM_SPHERE:
+            k.type = visualization_msgs::msg::Marker::SPHERE;
+            k.scale.x = k.scale.y = k.scale.z = 2 * sz[0];
+            break;
+          case mjGEOM_CAPSULE:   // drawn as a cylinder over its whole length
+            k.type = visualization_msgs::msg::Marker::CYLINDER;
+            k.scale.x = k.scale.y = 2 * sz[0]; k.scale.z = 2 * (sz[1] + sz[0]);
+            break;
+          default:
+            k.type = visualization_msgs::msg::Marker::CYLINDER;
+            k.scale.x = k.scale.y = 2 * sz[0]; k.scale.z = 2 * sz[1];
+        }
+        k.pose.position.x = mk_pose[7 * i];
+        k.pose.position.y = mk_pose[7 * i + 1];
+        k.pose.position.z = mk_pose[7 * i + 2];
+        k.pose.orientation.w = mk_pose[7 * i + 3];
+        k.pose.orientation.x = mk_pose[7 * i + 4];
+        k.pose.orientation.y = mk_pose[7 * i + 5];
+        k.pose.orientation.z = mk_pose[7 * i + 6];
+        const float * c = m->geom_rgba + 4 * g;
+        k.color.r = c[0]; k.color.g = c[1]; k.color.b = c[2]; k.color.a = c[3] > 0.0f ? c[3] : 1.0f;
+        arr.markers.push_back(k);
+      }
+      mk_pub->publish(arr);
+    });
+  }
+  if (!obj_body.empty())
+  {
+    obj_pub = sim_node->create_publisher<tf2_msgs::msg::TFMessage>("/tf", 100);
+    obj_timer = sim_node->create_wall_timer(std::chrono::milliseconds(10), [this]() {
+      tf2_msgs::msg::TFMessage msg;
+      const auto stamp = sim_node->now();
+      std::lock_guard<std::mutex> lock(obj_mutex);
+      for (size_t i = 0; i < obj_body.size(); ++i)
+      {
+        geometry_msgs::msg::TransformStamped t;
+        t.header.stamp = stamp;
+        t.header.frame_id = "base";
+        t.child_frame_id = obj_frame[i];
+        t.transform.translation.x = obj_pose[7 * i];
+        t.transform.translation.y = obj_pose[7 * i + 1];
+        t.transform.translation.z = obj_pose[7 * i + 2];
+        t.transform.rotation.w = obj_pose[7 * i + 3];
+        t.transform.rotation.x = obj_pose[7 * i + 4];
+        t.transform.rotation.y = obj_pose[7 * i + 5];
+        t.transform.rotation.z = obj_pose[7 * i + 6];
+        msg.transforms.push_back(t);
+      }
+      obj_pub->publish(msg);
+    });
+  }
+  if (hand_act >= 0)
+  {
+  hand_pub = sim_node->create_publisher<std_msgs::msg::Float64MultiArray>("/mujoco_hand/state", 10);
+  hand_sub = sim_node->create_subscription<std_msgs::msg::Float64MultiArray>(
     "/mujoco_hand/command", 10, [this](const std_msgs::msg::Float64MultiArray & msg) {
       if (msg.data.size() != 3 || !(msg.data[1] > 0.0) || msg.data[2] < 0.0)
       {
-        RCLCPP_WARN(hand_node->get_logger(), "/mujoco_hand/command needs [target width, speed > 0, max force >= 0]; ignored");
+        RCLCPP_WARN(sim_node->get_logger(), "/mujoco_hand/command needs [target width, speed > 0, max force >= 0]; ignored");
         return;
       }
       std::lock_guard<std::mutex> lock(hand_mutex);
@@ -151,7 +290,7 @@ void MuJoCoSimulator::startHandNode()
       hand_fmax = msg.data[2];
       hand_new_cmd = true;
     });
-  hand_timer = hand_node->create_wall_timer(std::chrono::milliseconds(5), [this]() {
+  hand_timer = sim_node->create_wall_timer(std::chrono::milliseconds(5), [this]() {
     std_msgs::msg::Float64MultiArray s;
     {
       std::lock_guard<std::mutex> lock(hand_mutex);
@@ -159,7 +298,8 @@ void MuJoCoSimulator::startHandNode()
     }
     hand_pub->publish(s);
   });
-  std::thread([node = hand_node]() {
+  }
+  std::thread([node = sim_node]() {
     rclcpp::executors::SingleThreadedExecutor ex;
     ex.add_node(node);
     ex.spin();
@@ -532,7 +672,9 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
     state_mutex.unlock();
     return 1;
   }
-  startHandNode();
+  buildObjects(logger);
+  copyObjectPoses();
+  startSimNode();
 
   // Initialize buffers for ROS2-control: one entry per ros2_control joint.
   const size_t n = joint_names.size();
@@ -590,6 +732,7 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
     state_mutex.lock();
     updateRobotState();
     state_mutex.unlock();
+    copyObjectPoses();
     /*previous_time = clock->now();*/
   }
 

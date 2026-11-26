@@ -10,6 +10,8 @@
 #include <mujoco/mujoco.h>
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 
 namespace crisp_mujoco_sim
 {
@@ -85,13 +87,30 @@ public:
   bool hand_new_cmd = false;
   double hand_ref = 0.08;                                           // sim thread only
   double hand_width = 0.0, hand_rate = 0.0, hand_force = 0.0, hand_ref_out = 0.0;  // state
-  rclcpp::Node::SharedPtr hand_node;
+  rclcpp::Node::SharedPtr sim_node;   // node "mujoco_sim": the hand topics and the object poses (only if the model has either)
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr hand_pub;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr hand_sub;
   rclcpp::TimerBase::SharedPtr hand_timer;
   bool buildHand(const rclcpp::Logger & logger);
-  void startHandNode();
+  void startSimNode();
   void controlHand(const mjModel * m, mjData * d);
+
+  // Free objects (bodies whose joint is a free joint): their poses go to /tf as base -> object/<body name> at 100 Hz
+  // (the MuJoCo world frame is the robot's base frame: the body "base" sits at the origin).
+  std::vector<int> obj_body;
+  std::vector<std::string> obj_frame;
+  std::vector<double> obj_pose;   // 7 per object: x y z qw qx qy qz, copied after every step
+  std::mutex obj_mutex;
+  rclcpp::Publisher<tf2_msgs::msg::TFMessage>::SharedPtr obj_pub;
+  rclcpp::TimerBase::SharedPtr obj_timer;
+  // RViz markers (/mujoco/object_markers, 30 Hz, frame base): every box, cylinder, sphere or capsule geom of the free objects and of
+  // the world body (tables; planes are left out), so the scene's objects can be seen next to the robot model.
+  std::vector<int> mk_geom;
+  std::vector<double> mk_pose;    // 7 per geom: x y z qw qx qy qz
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr mk_pub;
+  rclcpp::TimerBase::SharedPtr mk_timer;
+  void buildObjects(const rclcpp::Logger & logger);
+  void copyObjectPoses();
 
   // Buffers for data exchange with ROS2-control (one entry per ros2_control joint)
   std::vector<double> eff_cmd;
