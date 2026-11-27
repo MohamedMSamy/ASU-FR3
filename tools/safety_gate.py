@@ -14,6 +14,15 @@ States: PASS (nothing changed) / LIMITING (a clamp or limit is active) / HOLD (n
 unstable: vr_1 on 11-19), the measured TCP outside the workspace by trip_margin, a stiffness above its ceiling (STIFFNESS_CEILING; the "vr"
 row while a VR node publishes), or a second publisher on a target topic.
 
+Phase 2 (2026-11-27):
+  * idle sync: while no CRISP motion controller is active (the joint trajectory controller holds or moves the arm), the gate publishes
+    the MEASURED pose and joints on the *_safe topics (10 Hz), so a controller switched on later starts from where the arm is, not from
+    an old target (EDGE_CASES 3.20 / 10.3). Tool targets are not forwarded meanwhile (no controller would follow them).
+  * trajectory guard: while the joint trajectory controller is active the gate reads its reference (controller_state) and, on a
+    reference outside the joint ranges minus joint_margin or faster than joint_speed_fraction of the joint limit, TRIPS and cancels every
+    trajectory goal (the controller then holds where it is). Any other trip while it is active cancels the goals too.
+  * a publisher other than the gate on /target_pose_safe or /target_joint_safe TRIPS (it would bypass every check).
+
 If the gate dies, the controllers receive nothing new and hold the last target. Status: /safety_gate/status (JSON string, 10 Hz);
 events: data/logs/gate_<mode>_<time>.csv (one row per state change or new kind of limit, flushed). Every limit is in lab_config.GATE.
 """
@@ -34,6 +43,8 @@ import lab_config as C  # noqa: E402
 import rclpy  # noqa: E402
 from geometry_msgs.msg import PoseStamped  # noqa: E402
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue  # noqa: E402
+from action_msgs.srv import CancelGoal  # noqa: E402
+from control_msgs.msg import JointTrajectoryControllerState  # noqa: E402
 from controller_manager_msgs.srv import ListControllers  # noqa: E402
 from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
 from rclpy.node import Node  # noqa: E402
@@ -48,6 +59,9 @@ TUNABLE = ("max_lead_pos", "max_lead_rot", "max_lin_speed", "max_ang_speed", "ma
 CTRL = "/" + C.CARTESIAN_CONTROLLER
 K_NAMES = [f"task.k_pos_{a}" for a in "xyz"] + [f"task.k_rot_{a}" for a in "xyz"]
 JN = C.JOINT_NAMES
+JTC = "joint_trajectory_controller"
+CRISP = (C.CARTESIAN_CONTROLLER, C.JOINT_CONTROLLER, "gravity_compensation")   # the controllers that read the *_safe topics
+SAFE_TOPICS = ("target_pose_safe", "target_joint_safe")
 LO = C.HEAT_GUARD["joint_lower"] + G["joint_margin"]
 HI = C.HEAT_GUARD["joint_upper"] - G["joint_margin"]
 VMAX = C.HEAT_GUARD["joint_speed_limit"]
@@ -82,7 +96,9 @@ class Gate(Node):
         self.over = np.zeros(7, int)
         self.k = None               # last read stiffness (k_pos max, k_rot max)
         self.count = {k: 0 for k in ("forwarded", "dropped", "clip_workspace", "clip_speed", "clip_lead", "clip_joint_range",
-                                     "clip_joint_lead", "trips")}
+                                     "clip_joint_lead", "trips", "idle_sync", "traj_cancel")}
+        self.active = None          # names of the active controllers (None until the controller manager answered)
+        self.t_sync = 0.0
         self.last_logged = {}
         self.max_dq_frac = 0.0
 
@@ -102,6 +118,8 @@ class Gate(Node):
         self.create_subscription(JointState, "target_joint", self.on_target_joint, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "current_pose", self.on_pose, qos_profile_sensor_data)
         self.create_subscription(JointState, C.JOINT_STATE_TOPIC, self.on_joints, qos_profile_sensor_data)
+        self.create_subscription(JointTrajectoryControllerState, f"/{JTC}/controller_state", self.on_jtc, qos_profile_sensor_data)
+        self.cancel_cli = self.create_client(CancelGoal, f"/{JTC}/follow_joint_trajectory/_action/cancel_goal")
         self.create_service(Trigger, "safety_gate/reset", self.on_reset)
         for k in TUNABLE:
             self.declare_parameter(k, float(G[k]))
@@ -114,6 +132,7 @@ class Gate(Node):
         self.create_timer(0.01, self.step)          # 100 Hz output
         self.create_timer(0.1, self.publish_status)
         self.create_timer(1.0, self.watch_slow)     # stiffness and publishers
+        self.create_timer(0.25, self.poll_controllers)
         w = C.WORKSPACE
         self.event("start", f"workspace r {w['r_min']}..{w['r_max']} az {w['az_min_deg']}..{w['az_max_deg']} z {w['z_min']}..{w['z_max']} "
                    f"reach {w['reach']}; lead {G['max_lead_pos']} m / {G['max_lead_rot']} rad; speed {G['max_lin_speed']} m/s; "
@@ -150,6 +169,20 @@ class Gate(Node):
         self.count["trips"] += 1
         self.set_state("TRIPPED", reason)
         self.set_stiffness(*G["safe_stiffness"])
+        if self.active is not None and JTC in self.active:
+            self.cancel_trajectories()
+
+    def cancel_trajectories(self):
+        if not self.cancel_cli.service_is_ready():
+            self.event("traj_cancel", "trajectory cancel service not ready: goals NOT cancelled", force=True, level="error")
+            return
+        self.cancel_cli.call_async(CancelGoal.Request())      # zero goal id and stamp: cancel every goal
+        self.count["traj_cancel"] += 1
+        self.event("traj_cancel", f"all {JTC} goals cancelled: the arm holds where it is", force=True, level="warn")
+
+    def idle(self):
+        """True while no controller that reads the *_safe topics is active (and the controller list is known)."""
+        return self.active is not None and not any(c in self.active for c in CRISP)
 
     def on_params(self, params):
         from rcl_interfaces.msg import SetParametersResult
@@ -197,6 +230,26 @@ class Gate(Node):
             self.trip(f"joint {j + 1} at {self.dq[j]:+.2f} rad/s, above {G['joint_speed_fraction']:.0%} of its limit {VMAX[j]:.2f} "
                       "(the controller is going unstable)")
 
+    def on_jtc(self, m):
+        if self.active is None or JTC not in self.active or self.state == "TRIPPED":
+            return
+        idx = {n: i for i, n in enumerate(m.joint_names)}
+        if not all(n in idx for n in JN) or len(m.reference.positions) < len(m.joint_names):
+            return
+        q = np.array([m.reference.positions[idx[n]] for n in JN])
+        bad = []
+        out = (q < LO) | (q > HI)
+        if np.any(out):
+            j = int(np.argmax(out))
+            bad.append(f"joint {j + 1} reference {q[j]:+.3f} rad outside {LO[j]:+.3f}..{HI[j]:+.3f} (range minus {G['joint_margin']})")
+        if len(m.reference.velocities) == len(m.joint_names):
+            v = np.abs(np.array([m.reference.velocities[idx[n]] for n in JN])) / VMAX
+            if np.any(v > G["joint_speed_fraction"]):
+                j = int(np.argmax(v))
+                bad.append(f"joint {j + 1} reference speed {v[j] * VMAX[j]:.2f} rad/s above {G['joint_speed_fraction']:.0%} of {VMAX[j]:.2f}")
+        if bad:
+            self.trip("trajectory: " + "; ".join(bad))
+
     def sane_frame(self, frame):
         return frame in ("", C.BASE_FRAME, "/" + C.BASE_FRAME)
 
@@ -241,6 +294,17 @@ class Gate(Node):
             if self.state != "TRIPPED":
                 self.set_state("HOLD", "measured TCP outside the workspace before it was ever inside (bring it in with 08 home)")
             self.out, self.t_out = None, None
+            return
+        if self.idle():                       # nothing follows the *_safe topics: keep them at the measured state
+            self.out, self.t_out = None, None
+            if now - self.t_sync >= 0.1:
+                self.t_sync = now
+                self.publish_pose(self.meas[0], self.meas[1])
+                if self.q is not None:
+                    self.publish_joint(self.q)
+                self.count["idle_sync"] += 1
+            if self.state != "TRIPPED":
+                self.set_state("HOLD", "no CRISP controller active: the *_safe targets follow the measured arm")
             return
         if self.state == "TRIPPED":
             if self.out is not None:          # keep the frozen target fresh (the controller would hold it anyway)
@@ -303,7 +367,7 @@ class Gate(Node):
         self.pub_pose.publish(m)
 
     def forward_joint(self):
-        if self.state == "TRIPPED" or self.q is None:
+        if self.state == "TRIPPED" or self.q is None or self.idle():
             return
         q, _, msg = self.raw_j
         out = np.clip(q, LO, HI)
@@ -329,6 +393,13 @@ class Gate(Node):
             m.effort = [float(msg.effort[idx[n]]) for n in JN]
         self.pub_joint.publish(m)
 
+    def publish_joint(self, q):
+        m = JointState()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.name = list(JN)
+        m.position = [float(v) for v in q]
+        self.pub_joint.publish(m)
+
     # ------------------------------------------------------------------ slow watches
     def watch_slow(self):
         names = []
@@ -338,18 +409,29 @@ class Gate(Node):
             if len(infos) > 1:
                 self.trip(f"{len(infos)} publishers on /{topic}: {', '.join(i.node_namespace.rstrip('/') + '/' + i.node_name for i in infos)}")
         vr = any(G["vr_node_pattern"] in n.lower() for n in names)
-        if self.cm_cli.service_is_ready():
-            self.cm_cli.call_async(ListControllers.Request()).add_done_callback(self.on_controllers)
+        for topic in SAFE_TOPICS:
+            other = [i.node_namespace.rstrip('/') + '/' + i.node_name for i in self.get_publishers_info_by_topic(topic)
+                     if i.node_name != self.get_name()]
+            if other:
+                self.trip(f"{', '.join(other)} publishes on /{topic}: that bypasses the gate")
         if self.get_cli.service_is_ready():
             fut = self.get_cli.call_async(GetParameters.Request(names=K_NAMES))
             fut.add_done_callback(lambda f, vr=vr: self.check_k(f, vr))
+
+    def poll_controllers(self):
+        if self.cm_cli.service_is_ready():
+            self.cm_cli.call_async(ListControllers.Request()).add_done_callback(self.on_controllers)
 
     def on_controllers(self, fut):
         try:
             cs = fut.result().controller
         except Exception:  # noqa: BLE001
             return
-        self.joint_ctrl_active = any(c.name == C.JOINT_CONTROLLER and c.state == "active" for c in cs)
+        act = {c.name for c in cs if c.state == "active"}
+        if self.active is not None and act != self.active:
+            self.event("controllers", f"active: {', '.join(sorted(act & (set(CRISP) | {JTC}))) or 'none of ours'}", force=True)
+        self.active = act
+        self.joint_ctrl_active = C.JOINT_CONTROLLER in act
 
     def check_k(self, fut, vr):
         try:
@@ -392,6 +474,9 @@ class Gate(Node):
         for topic in ("target_pose", "target_joint"):
             if self.count_publishers(topic) > 1:
                 why.append(f"still more than one publisher on /{topic}")
+        for topic in SAFE_TOPICS:
+            if any(i.node_name != self.get_name() for i in self.get_publishers_info_by_topic(topic)):
+                why.append(f"something other than the gate still publishes on /{topic}")
         if why:
             res.success, res.message = False, "reset refused: " + "; ".join(why)
             self.event("reset", res.message, force=True, level="warn")
@@ -402,7 +487,8 @@ class Gate(Node):
         return res
 
     def publish_status(self):
-        s = dict(state=self.state, reason=self.reason, counts=self.count, stiffness=self.k, max_dq_frac=round(self.max_dq_frac, 3))
+        s = dict(state=self.state, reason=self.reason, counts=self.count, stiffness=self.k, max_dq_frac=round(self.max_dq_frac, 3),
+                 active=sorted(self.active & (set(CRISP) | {JTC})) if self.active is not None else None)
         if self.meas is not None:
             s["tcp"] = np.round(self.meas[0], 4).tolist()
         if self.out is not None and self.raw is not None:

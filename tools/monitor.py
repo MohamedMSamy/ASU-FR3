@@ -10,9 +10,10 @@ Open it in a second terminal next to a running stack (it only LISTENS; it never 
 
 What it shows (refreshed 5 times a second)
   * rates of the topics it listens to, and the number of publishers (and their node names) on target_pose / target_joint /
-    target_wrench / target_stiffness: more than one publisher means the controller IGNORES that topic, a publisher you do not
-    recognise is the "ghost" (the stale target an inactive controller keeps)
-  * the TCP pose, the target pose, the error per axis (target - current, base frame; position in mm, rotation in degrees),
+    target_wrench / target_stiffness and on the gate's output topics target_pose_safe / target_joint_safe: more than one publisher on
+    target_pose or target_joint TRIPS the safety gate; anything but the gate on a *_safe topic bypasses the gate
+  * the safety gate (tools/safety_gate.py): its state (PASS, LIMITING, HOLD, TRIPPED) and reason, what it clipped or dropped, its trips
+  * the TCP pose, the target pose the controller follows (target_pose_safe, after the gate; the raw target_pose beside it), the error per axis (target - current, base frame; position in mm, rotation in degrees),
     the tilt of the hand from straight down and its yaw
   * the spring force the controller asks for, F = K * error (N) and M = K_rot * rotation error (N m), computed from the gains it
     reads from the controller. Approximate: the controller works in the tool frame and clips the error (0.1 m / 0.5 rad)
@@ -42,6 +43,8 @@ from rclpy.parameter import parameter_value_to_python
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
+from std_msgs.msg import String
+import json
 
 try:
     import lab_config as C
@@ -53,7 +56,9 @@ except Exception:  # noqa: BLE001  (monitor still works without the lab settings
 
 TAU_MAX = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])
 DQ_MAX = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26])
-TARGET_TOPICS = ["/target_pose", "/target_joint", "/target_wrench", "/target_stiffness"]
+TARGET_TOPICS = ["/target_pose", "/target_joint", "/target_wrench", "/target_stiffness", "/target_pose_safe", "/target_joint_safe"]
+SAFE_TOPICS = ("/target_pose_safe", "/target_joint_safe")
+GATE_NODE = "safety_gate"
 GAIN_NAMES = ["task.k_pos_x", "task.k_pos_y", "task.k_pos_z", "task.k_rot_x", "task.k_rot_y", "task.k_rot_z"]
 OPT = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
 
@@ -64,6 +69,7 @@ class Monitor(Node):
         self.lock = threading.Lock()
         self.count, self.rate, self.last = {}, {}, {}
         self.q = self.dq = self.tau = None
+        self.tgt_safe = self.gate = None
         self.cur = self.tgt = self.twist = self.wrench_tgt = self.wrench_ext = self.tau_ext = None
         self.names, self.values, self.intro = {}, None, {}
         self.gains = None
@@ -74,6 +80,8 @@ class Monitor(Node):
         self.create_subscription(JointState, JS_TOPIC, self.on_js, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "current_pose", lambda m: self.put("cur", m, "current_pose"), qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "target_pose", lambda m: self.put("tgt", m, "target_pose"), OPT)
+        self.create_subscription(PoseStamped, "target_pose_safe", lambda m: self.put("tgt_safe", m, "target_pose_safe"), OPT)
+        self.create_subscription(String, "safety_gate/status", self.on_gate, 10)
         self.create_subscription(TwistStamped, "current_twist", lambda m: self.put("twist", m, "current_twist"), qos_profile_sensor_data)
         self.create_subscription(WrenchStamped, "target_wrench", lambda m: self.put("wrench_tgt", m, "target_wrench"), OPT)
         self.create_subscription(WrenchStamped, "external_wrench", lambda m: self.put("wrench_ext", m, "external_wrench"), OPT)
@@ -105,6 +113,15 @@ class Monitor(Node):
         with self.lock:
             self.q, self.dq, self.tau = pick(m.position), pick(m.velocity), pick(m.effort)
         self.tick("joint_states")
+
+    def on_gate(self, m):
+        try:
+            g = json.loads(m.data)
+        except ValueError:
+            return
+        with self.lock:
+            self.gate = g
+        self.tick("gate")
 
     def on_names(self, m):
         self.names[m.names_version] = list(m.names)
@@ -170,7 +187,7 @@ def frame(mon):
     now = time.time()
     with mon.lock:
         q, dq, tau = mon.q, mon.dq, mon.tau
-        cur, tgt, wt, we, te = mon.cur, mon.tgt, mon.wrench_tgt, mon.wrench_ext, mon.tau_ext
+        cur, raw, safe, gate, wt, we, te = mon.cur, mon.tgt, mon.tgt_safe, mon.gate, mon.wrench_tgt, mon.wrench_ext, mon.tau_ext
         intro, gains = dict(mon.intro), mon.gains
         rate, last, pubs = dict(mon.rate), dict(mon.last), {k: list(v) for k, v in mon.pubs.items()}
     dom = os.environ.get("ROS_DOMAIN_ID", "?")
@@ -185,12 +202,30 @@ def frame(mon):
     for t in TARGET_TOPICS:
         names = pubs[t]
         flag = ""
-        if len(names) > 1:
-            flag = "   <-- MORE THAN ONE: the controller IGNORES this topic"
+        if t in SAFE_TOPICS and any(n != GATE_NODE for n in names):
+            flag = "   <-- NOT THE GATE: this publisher bypasses the safety gate"
+            warn.append((f"{t}: {', '.join(n for n in names if n != GATE_NODE)} publishes past the gate", "bad"))
+        elif len(names) > 1 and t not in SAFE_TOPICS:
+            flag = "   <-- MORE THAN ONE: the safety gate TRIPS" if t in ("/target_pose", "/target_joint") else "   <-- MORE THAN ONE: the controller IGNORES this topic"
             warn.append((f"{len(names)} publishers on {t}: {', '.join(names)}", "bad"))
         add(f"publishers {t:<18} {len(names)}  {', '.join(names) if names else '-'}{flag}", "bad" if flag else "")
     if n_tp == 0:
         warn.append(("nobody publishes target_pose", "warn"))
+
+    add("")
+    add("SAFETY GATE (tools/safety_gate.py; ./fr3 gate status | reset)", "head")
+    if gate is None or now - last.get("gate", 0) > 2.0:
+        add("  no status: the gate is not running, so NOTHING reaches the controllers (check the stack log for [gate])", "bad")
+        warn.append(("safety gate not running", "bad"))
+    else:
+        st = gate.get("state", "?"); c = gate.get("counts", {})
+        lv = "bad" if st == "TRIPPED" else ("warn" if st == "LIMITING" else "")
+        add(f"  state {st:<9} {gate.get('reason', '')}"[:150], lv)
+        add(f"  forwarded {c.get('forwarded', 0)}   dropped {c.get('dropped', 0)}   clipped: workspace {c.get('clip_workspace', 0)}  "
+            f"speed {c.get('clip_speed', 0)}  lead {c.get('clip_lead', 0)}  joint range {c.get('clip_joint_range', 0)}  "
+            f"joint lead {c.get('clip_joint_lead', 0)}   trips {c.get('trips', 0)}   trajectory stops {c.get('traj_cancel', 0)}")
+        if st == "TRIPPED":
+            warn.append((f"safety gate TRIPPED: {gate.get('reason', '')} (./fr3 gate reset)", "bad"))
 
     add("")
     add("TCP / TARGET / ERROR (error = target - current, base frame)", "head")
@@ -200,14 +235,18 @@ def frame(mon):
         pc, rc = pose_arrays(cur)
         tilt, yaw = tilt_yaw(rc)
         add(f"  TCP    x {pc[0]:+.4f}  y {pc[1]:+.4f}  z {pc[2]:+.4f} m     hand tilt from down {tilt:5.1f} deg   yaw {yaw:+6.1f} deg")
+        tgt, tname = (safe, "target_pose_safe") if safe is not None else (raw, "target_pose")
+        if raw is not None:
+            pr, _ = pose_arrays(raw)
+            add(f"  raw    x {pr[0]:+.4f}  y {pr[1]:+.4f}  z {pr[2]:+.4f} m     (target_pose, before the gate; {now - last.get('target_pose', now):4.1f} s ago)")
         if tgt is None:
-            add("  no target_pose received")
+            add("  no target received")
         else:
             pt, rt = pose_arrays(tgt)
             dp = (pt - pc) * 1000.0
             dr = np.degrees((rt * rc.inv()).as_rotvec())
-            age = now - last.get("target_pose", now)
-            add(f"  target x {pt[0]:+.4f}  y {pt[1]:+.4f}  z {pt[2]:+.4f} m     (last message {age:4.1f} s ago)")
+            age = now - last.get(tname, now)
+            add(f"  target x {pt[0]:+.4f}  y {pt[1]:+.4f}  z {pt[2]:+.4f} m     ({tname}, what the controller follows; {age:4.1f} s ago)")
             lv = "bad" if np.linalg.norm(dp) > 50 else ("warn" if np.linalg.norm(dp) > 10 else "")
             add(f"  error  ex {dp[0]:+8.2f}  ey {dp[1]:+8.2f}  ez {dp[2]:+8.2f} mm   |e| {np.linalg.norm(dp):7.2f} mm", lv)
             add(f"         erx {dr[0]:+7.3f}  ery {dr[1]:+7.3f}  erz {dr[2]:+7.3f} deg  |e| {np.linalg.norm(dr):7.3f} deg", lv)
