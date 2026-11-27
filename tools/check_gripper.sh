@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_gripper.sh -- regression test of the simulated Franka Hand (plugin finger controller + mujoco_gripper node, model v3).
+# check_gripper.sh -- regression test of the simulated Franka Hand (plugin finger controller + mujoco_gripper node, model v5; GRIP_BASE=v3 for v3).
 # Builds a scene with a 12 mm peg (50 g) standing on a small table, starts a mujoco stack with it, and drives the hand with the
 # same commands as on the real arm (./fr3 gripper mujoco ...): open, close on nothing (must fail a 12 mm grasp), move to 40 mm,
 # then lowers the hand around the peg, grasps it (20 N), lifts it 10 cm (the width must stay at the peg's), and releases it.
@@ -15,9 +15,9 @@ STACK_LOG=/tmp/check_gripper_stack.log
 cleanup() { rm -f "$SCENE" "$ROBOT"; ./fr3 down mujoco >/dev/null 2>&1; }
 trap cleanup EXIT
 
-# the v3 scene (GRIP_BASE=v5 for another model with fingers) plus a table (top at z = 0.30) and a free peg standing on it at (0.45, 0)
+# the v5 scene (GRIP_BASE=v3 for v3) plus a table (top at z = 0.30) and a free peg standing on it at (0.45, 0)
 # (the robot is included first, so the peg's 7 qpos come last: the keyframe gets them appended)
-python3 - "$SCENE" "$ROBOT" "${GRIP_BASE:-v3}" <<'P'
+python3 - "$SCENE" "$ROBOT" "${GRIP_BASE:-v5}" <<'P'
 import re, sys
 v = sys.argv[3]
 r = open(f"models/fr3_fric_gravcomp_{v}.xml").read()

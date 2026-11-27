@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""sim_scene.py -- make a MuJoCo play scene with objects to grasp by hand (model v3: arm + simulated Franka Hand).
+"""sim_scene.py -- make a MuJoCo play scene with objects to grasp by hand (model v5 by default: arm + simulated Franka Hand).
 
-Writes models/scene_play.xml and models/fr3_play.xml (a copy of fr3_fric_gravcomp_v3.xml whose start pose also holds the objects:
-every free object adds 7 numbers to it, so the objects cannot simply be added to the v3 scene). Both files are git-ignored; run
+Writes models/scene_play.xml and models/fr3_play.xml (a copy of the chosen model, fr3_fric_gravcomp_v5.xml by default, whose start
+pose also holds the objects: every free object adds 7 numbers to it, so the objects cannot simply be added to its scene). Both files are git-ignored; run
 the tool again to change the scene. Then:
   FR3_SCENE=scene_play.xml ./fr3 up mujoco --rviz
 and in another terminal, for example (peg at the default place):
@@ -17,6 +17,7 @@ RViz shows the table and the objects (topic /mujoco/object_markers); their poses
   tools/sim_scene.py --objects peg box24 box30   the peg and two boxes in a row along y (10 cm apart: 0, +0.1, -0.1, +0.2)
   tools/sim_scene.py --x 0.5 --table-top 0.25    table elsewhere / lower
   tools/sim_scene.py --friction 0.6             the objects' friction coefficient (the pads have 1; MuJoCo uses the larger of the two)
+  tools/sim_scene.py --model v3                 another model with fingers (v5 is the default)
 
 Objects (sizes in mm, square in x and y, so the hand can grasp them at any yaw):
   peg     cylinder 12 diameter, 60 tall, 50 g (the same peg as tools/check_gripper.sh)
@@ -31,7 +32,6 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 MODELS = os.path.join(ROOT, "models")
-ROBOT_SRC, SCENE_SRC = "fr3_fric_gravcomp_v3.xml", "scene_fric_gravcomp_v3.xml"
 ROBOT_OUT, SCENE_OUT = "fr3_play.xml", "scene_play.xml"
 SPACING = 0.10   # m between objects: the open hand spans about 10 cm across its fingers; at 6 cm it tipped the neighbour over
 
@@ -50,7 +50,12 @@ def main():
     ap.add_argument("--x", type=float, default=0.45, help="table centre x in m (default 0.45)")
     ap.add_argument("--table-top", type=float, default=0.30, help="height of the table top in m (default 0.30)")
     ap.add_argument("--friction", type=float, default=1.0, help="the objects' sliding friction (default 1)")
+    ap.add_argument("--model", default="v5", help="the model with fingers to build on: v5 (default) or v3")
     a = ap.parse_args()
+    global ROBOT_SRC, SCENE_SRC
+    ROBOT_SRC, SCENE_SRC = f"fr3_fric_gravcomp_{a.model}.xml", f"scene_fric_gravcomp_{a.model}.xml"
+    if not os.path.isfile(os.path.join(MODELS, ROBOT_SRC)) or "fr3_hand_motor" not in open(os.path.join(MODELS, ROBOT_SRC)).read():
+        sys.exit(f"models/{ROBOT_SRC} is missing or has no simulated hand (fr3_hand_motor): use v5 or v3")
     if len(set(a.objects)) != len(a.objects):
         sys.exit("each object once (they are named after their kind)")
     if not 0.2 <= a.x <= 0.7 or not 0.05 <= a.table_top <= 0.5:

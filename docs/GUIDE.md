@@ -2,7 +2,7 @@
 
 A Franka FR3 with the CRISP Cartesian impedance controllers, in one Docker image. You start it, you send targets, you stop it.
 
-Contents: 1 build, 2 `./fr3` commands, 3 the numbered scripts (00 to 20), 4 the other tools, 5 settings you can change, 6 defaults (scene, controllers, gains, model, limits), 7 how to change a default, 8 recording a terminal session, 9 where things end up, 10 if something goes wrong.
+Contents: 1 build, 2 `./fr3` commands, 3 the numbered scripts (00 to 20), 4 the other tools (safety gate, monitor, VR, play scene, tests), 5 settings you can change, 6 defaults (scene, controllers, gains, models, limits), 7 how to change a default, 8 recording a terminal session, 9 where things end up, 10 if something goes wrong, 11 sharing the topics with another computer.
 
 ## 1. Build it (once, about an hour the first time)
 
@@ -34,9 +34,10 @@ Notation: `[mode]` is optional and is one of `sim` (the simulated arm in MuJoCo,
 | `./fr3 shell [mode]`                                                   | opens a shell inside the running container with ROS ready                                                                                                                                                                     |
 | `./fr3 run [mode] <number or name> [arguments]`                        | runs a script from `scripts/` (or `tools/`) inside the running stack: section 3. `./fr3 run 01` runs `01_hold_test.py` in the sim. `./fr3 run real 01` runs it on the real arm (asks for confirmation unless you add `--yes`) |
 | `./fr3 run fake <number or name> [arguments]`                          | rehearsal: runs the script against a fake robot, no stack, no ROS. Good for `--help` and `--dry-run`                                                                                                                          |
-| `./fr3 monitor [mode] [--once]`                                        | live dashboard in a second terminal: forces, joint torques, errors, who publishes the targets. `--once` prints one frame as text and exits                                                                                    |
-| `./fr3 setk [mode] <k_pos> <k_rot>`                                    | changes the Cartesian stiffness live, for example `./fr3 setk 300 15` (k_pos in N/m, k_rot in N m/rad). Refuses more than the ceiling in `config/lab_config.py` (900 and 60; VR 30). Lost when the stack restarts                                                          |
-| `./fr3 gripper [mode] [open\|close\|toggle\|move W\|status] [options]` | Franka Hand. No argument = toggle. The default mode is **real**. Options: section 3, script 16                                                                                                                                |
+| `./fr3 monitor [mode] [--once]`                                        | live dashboard in a second terminal: the safety gate, forces, joint torques, errors, who publishes the targets. `--once` prints one frame as text and exits |
+| `./fr3 setk [mode] <k_pos> <k_rot>`                                    | changes the Cartesian stiffness live, for example `./fr3 setk 300 15` (k_pos in N/m, k_rot in N m/rad). Refuses more than the ceiling in `config/lab_config.py` (900 and 60; VR 30). Lost when the stack restarts |
+| `./fr3 gate [mode] [status\|reset]`                                    | the safety gate (section 4): its state and counters, or clear a trip                                                                                                                                                         |
+| `./fr3 gripper [mode] [open\|close\|toggle\|move W\|status] [options]` | Franka Hand. No argument = toggle. The default mode is **real**; in the sim it needs a model with fingers (v5, section 6). Options: section 3, script 16 |
 | `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]` | Quest 2 teleop, section 4                                                                                                                                                                                                     |
 | `./fr3 scale [mode] --pos S --rot S`                                   | changes the VR scales while `./fr3 vr` runs                                                                                                                                                                                   |
 | `./fr3 rec [mode] NAME SECONDS [--period S] [--mean]` | records the controller's 1 kHz stream (joint positions, speeds and torques, the pose and its error, missed cycles) to `data/logs/NAME_<mode>_<time>_intro.csv`. It writes while recording, so SECONDS can be as long as the session; Ctrl+C stops it and keeps everything. `--period S` writes one row every S seconds instead of every millisecond; `--mean` (with `--period`) makes each row the mean of its window and adds the heating columns `tau_rmsN`, `tau_cmd_rmsN`, `dq_absmeanN`. Columns come in a fixed order: `t`, then `qN, dqN, tau_measN` for each joint, then `x,y,z`, the target `des_*`, the error `ex..`, and `roll,pitch,yaw` (degrees, relative to the hand pointing straight down), then the rest |
@@ -59,14 +60,14 @@ Only one stack of each mode runs at a time. The running stack has its own ROS do
 | Argument | Default | Meaning |
 |---|---|---|
 | `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 | `--no-switch` | off | do not change controllers: use whichever one is active now |
 
 `--no-switch` exists only on the scripts that switch to the Cartesian controller by themselves (01, 02, 03, 04, 09, 10). Scripts 00, 06, 11, 12, 14 and 16 take none of these (they do not move the arm, or they are offline).
 
-Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The scripts refuse any target outside the workspace in `config/lab_config.py` (`WORKSPACE`, the same in sim and real: radius 0.28 to 0.747 m around the base axis, azimuth −73.9 to +67.6°, z 0.033 to 0.771 m, at most 0.802 m from the shoulder). **Every target of every tool also goes through the safety gate** (`tools/safety_gate.py`, started with the stack): it moves targets into the workspace, ramps steps (0.30 m/s), keeps the target within 5 cm of the hand, and TRIPS (holds, stiffness to 300/15) on a joint near its speed limit, the hand outside the workspace, a stiffness above the ceiling or a second publisher. It also guards the joint trajectory controller (`08`, `ros2 action` goals): a goal that leaves the joint ranges or moves a joint too fast is cancelled and the gate trips. While only the trajectory controller runs, it keeps the impedance controllers' targets at the measured arm, so switching one on never pulls toward an old target. Anything other than the gate publishing on `/target_pose_safe` or `/target_joint_safe` trips it. `./fr3 gate [mode] status` shows it, `./fr3 gate [mode] reset` clears a trip, and `./fr3 monitor` has a SAFETY GATE section.
+Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The limits are the same in sim and real: the scripts refuse a target outside the workspace (`WORKSPACE` in `config/lab_config.py`, section 6) or a speed above the cap, and every target also passes the safety gate (section 4).
 
 Overview:
 
@@ -125,9 +126,9 @@ Commands:
 | `--pos X Y Z` | 0.40 0 0.45 | where to hold (metres, robot base frame) |
 | `--yaw-deg D` | 0 | turn the hand about the vertical axis by D degrees |
 | `--duration S` | 20 | seconds to hold and watch |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 | `--no-switch` | off | do not change controllers: use whichever one is active now |
 
@@ -149,9 +150,9 @@ Commands:
 | `--repeat N` | 1 | run the whole list N times |
 | `--no-return` | off | do not go back to the first point at the end |
 | `--dry-run` | off | only check the file and print the plan; no robot, no ROS |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 | `--no-switch` | off | do not change controllers: use whichever one is active now |
 
@@ -181,9 +182,9 @@ Commands:
 | `--loops N` | 1 | how many times the shape is traced |
 | `--yaw-deg D` | 0 | turn the hand about the vertical axis by D degrees |
 | `--dry-run` | off | preview only; no robot, no ROS |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 | `--no-switch` | off | do not change controllers: use whichever one is active now |
 
@@ -206,9 +207,9 @@ Commands:
 | `--dwell S` | 2.0 | seconds to wait at each step |
 | `--pos X Y Z` | 0.40 0 0.45 | where to do the test |
 | `--allow-large` | off | allow amplitudes above 10 mm / 8 deg |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 | `--no-switch` | off | do not change controllers: use whichever one is active now |
 
@@ -230,9 +231,9 @@ Commands:
 | `--step S` | 0.0005 | size of one step (rad) |
 | `--dwell S` | 1.5 | seconds to wait at each step |
 | `--allow-large` | off | allow amplitudes above 0.05 rad |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 
 ### 06: Compare two logs (`06_compare_logs.py`)
@@ -266,14 +267,14 @@ Commands:
 |---|---|---|
 | `--out FILE` | my_points.csv | CSV to write (a relative name goes into `data/`) |
 | `--append` | off | add to the file instead of overwriting it |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 
 ### 08: Go home (joint trajectory) (`08_home.py`)
 
-Switches to the joint trajectory controller and moves all joints to the "ready" pose. The duration is picked so no joint is faster than the limit (at least 5 s). Afterwards the Cartesian target is set to the home pose so switching back to the Cartesian controller does not jump. Clear the workspace first: the joint move is not checked against obstacles.
+Switches to the joint trajectory controller and moves all joints to the "ready" pose. The duration is picked so no joint is faster than `--max-joint-speed` (at least 5 s). Afterwards the Cartesian target is set to the home pose. Clear the area first: the move is not checked against obstacles; the safety gate cancels it if a joint leaves its range or goes too fast.
 
 Commands:
 
@@ -288,9 +289,9 @@ Commands:
 | `--max-joint-speed V` | 0.2 | largest joint speed on the way (rad/s) |
 | `--dry-run` | off | print the plan, do not move |
 | `--no-settle` | off | do not set the Cartesian target to the home pose afterwards |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 
 ### 08.1: Go home (joint impedance) (`08.1_home.py`)
@@ -310,19 +311,19 @@ Commands:
 | `--max-joint-speed V` | 0.2 | largest joint speed on the way (rad/s) |
 | `--dry-run` | off | print the plan, do not move |
 | `--no-settle` | off | do not set the Cartesian target to the home pose afterwards |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 
 ### 09: Drag the hand in RViz (`09_rviz_goal.py`)
 
-A marker in RViz: drag it and the hand follows (arrows = x/y/z, square = horizontal plane, ring = turn about the vertical; right-click for tilt). The goal is clamped to the workspace and the target moves only at the speed limits. Needs `./fr3 up sim --rviz`. Do not run another script at the same time: two publishers on `/target_pose` trip the safety gate (reset with `./fr3 gate reset`).
+A marker in RViz: drag it and the hand follows (arrows = x/y/z, square = horizontal plane, ring = turn about the vertical; right-click for tilt). The goal is clamped to the workspace and the target moves only at the speed limits. Start the stack with `--rviz` first (`./fr3 up sim --rviz`). Do not run another script at the same time: two publishers on `/target_pose` trip the safety gate (reset with `./fr3 gate reset`).
 
 Commands:
 
 ```bash
-./fr3 up sim --rviz   (one terminal)  then  ./fr3 run 09
+./fr3 run 09
 ./fr3 run 09 --tilt --max-tilt 10
 ./fr3 run real 09 --lin-speed 0.03 --max-tilt 8
 ```
@@ -333,9 +334,9 @@ Commands:
 | `--ns NAME` | lab_goal | name of the interactive marker (topics `/NAME/update`, `/NAME/feedback`) |
 | `--tilt` | off | start with the two tilt rings visible |
 | `--max-tilt D` | 15 | largest tilt away from straight down (degrees) |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 | `--no-switch` | off | do not change controllers: use whichever one is active now |
 
@@ -353,9 +354,9 @@ Commands:
 | Argument | Default | Meaning |
 |---|---|---|
 | `--duration S` | 10 | seconds the template runs |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 | `--no-switch` | off | do not change controllers: use whichever one is active now |
 
@@ -414,9 +415,9 @@ Commands:
 | `--rate HZ` | 100 | sampling and target rate |
 | `--k-joint K` | read from the controller | joint stiffness used for the plan (N m/rad) |
 | `--dry-run` | off | print the plan, do not move |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 
 ### 14: Fit a sine sweep (`14_sweep_fit.py`)
@@ -436,7 +437,7 @@ Commands:
 
 ### 15: Set the target by hand (`15_set_target.py`)
 
-The Cartesian controller remembers its last target, also while it is off, and jumps there when switched on. This script sets the target you want: the current pose (no argument), or a new position the target moves to smoothly. `--activate` also switches to the Cartesian controller first, without a jump.
+Sets the Cartesian target: the current pose (no argument), or a new position the target moves to smoothly. `--activate` first switches to the Cartesian controller. Without `--activate` the target only moves the arm if the Cartesian controller is already active.
 
 Commands:
 
@@ -457,14 +458,14 @@ Commands:
 | `--activate` | off | switch to the Cartesian controller and ramp to the target |
 | `--secs S` | 1.0 | how long the target message is repeated |
 | `--dry-run` | off | print only, publish nothing |
-| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) plus a `.json` next to it with the controller settings. The CSV has the same readable columns as `./fr3 rec` (`qN`, `dqN`, `tau_measN`, `tau_cmdN`, `cmd_limitedN`, `cycles_/missed_<controller>`, `stamp`) plus pose, target and error columns (and the `vr_*` columns when a headset is connected) |
-| `--lin-speed V` | 0.10 m/s sim, 0.05 m/s real | speed of the target when it moves (m/s). The scripts refuse more than 0.30 (sim) or 0.10 (real) |
-| `--ang-speed W` | 0.50 rad/s sim, 0.25 rad/s real | rotation speed of the target (rad/s) |
+| `--log NAME` | none (no log) | save the run to `data/logs/NAME_<mode>_<time>.csv` (100 Hz) and the controller settings to a `.json` beside it |
+| `--lin-speed V` | 0.05 m/s | speed of the target when it moves (m/s); refused above 0.10 |
+| `--ang-speed W` | 0.25 rad/s | rotation speed of the target (rad/s) |
 | `--yes` | off | skip the "are you sure" question on the real arm |
 
 ### 16: Franka Hand (`16_gripper.py`)
 
-Open, close or toggle the hand (the same as `./fr3 gripper`). It reads the width first, so toggle always does the opposite and open on an open hand does nothing. Works on the real arm and in the sim with a v3 scene (`FR3_SCENE=scene_fric_gravcomp_v3.xml ./fr3 up mujoco`, then `./fr3 gripper mujoco ...`); older scenes have no fingers and every action fails. The hand closes at the given force without checking what is between the fingers.
+Open, close or toggle the hand (the same as `./fr3 gripper`). It reads the width first, so toggle always does the opposite and open on an open hand does nothing. Works on the real arm, and in the sim with a model that has fingers: `FR3_SCENE=scene_fric_gravcomp_v5.xml ./fr3 up mujoco` (or the play scene, section 4), then `./fr3 gripper mujoco ...`. The default sim model (v4) has no fingers, so every action fails there. The hand closes at the given force without checking what is between the fingers.
 
 Commands:
 
@@ -513,13 +514,13 @@ python3 scripts/17_sweep_timefit.py 4 "data/logs/sw*_j4_real_*_sweep.csv" --mjj 
 Offline. For every test name it takes the real logs (`NAME_real_*.csv`, several runs give the real spread) and the newest sim log (`NAME<SUFFIX>_sim_*.csv`), and prints RMS and maximum position error (over the `trace` tag, or the whole run), for holds the mean error per axis over the last 10 s, and the RMS torque per joint, with the pass rule `|sim - real| <= max(5 % of real, 1.5 x real spread)` (torque: at least 0.3 N m). Tests with one real run have a spread of 0, so the bare 5 % applies: harsh, read the pattern, not each FAIL.
 
 ```bash
-python3 scripts/18_sim_vs_real.py _v2e --all
-python3 scripts/18_sim_vs_real.py _v2e circle_v0.02_k300_15 gains_n_300_15
+python3 scripts/18_sim_vs_real.py _v4 --all
+python3 scripts/18_sim_vs_real.py _v4 circle_v0.02_k300_15 gains_n_300_15
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `SUFFIX` | required | what you added to the sim `--log` name (for example `_v2e` for a sim run `--log circle_v0.02_k300_15_v2e`); use `""` for none |
+| `SUFFIX` | required | what you added to the sim `--log` name (for example `_v4` for a sim run `--log circle_v0.02_k300_15_v4`); use `""` for none |
 | `NAMES` or `--all` | required | test names, or every test that has a real log |
 
 ### 19: Heat-up runs with pit-stops (`19_heat_cycle.py`)
@@ -587,9 +588,23 @@ Commands:
 
 ## 4. The other tools
 
-**Live monitor** `./fr3 monitor [mode] [--once]`: a terminal dashboard (Cartesian forces and moments, joint torques, position and angle error, the stiffness in use, and which node is publishing the targets). Run it in a second terminal.
+**Safety gate** (`tools/safety_gate.py`, started with the stack in every mode; limits in `config/lab_config.py`, `GATE`). Tools publish `/target_pose` and `/target_joint`; the gate checks them and passes them on as `/target_pose_safe` and `/target_joint_safe`, the only topics the controllers read.
 
-**VR teleop** (Quest 2): `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]`. The headset app comes from the official store; this only starts the receiving side inside the stack. **By default every target is clamped to the workspace** (`config/lab_config.py`, sim and real alike; the safety gate clamps it again). Keep `k_rot` at 30 or less under VR: the gate trips above, so the hand cannot be led out of it. The start line prints `handler=vr_teleop_clamped.py` and that the target is clamped.
+| It does | Limit |
+|---|---|
+| moves a target outside the workspace to its edge | `WORKSPACE` |
+| turns a jump into a ramp | 0.30 m/s, 1.0 rad/s |
+| keeps the target near the hand | 5 cm, 0.35 rad |
+| drops NaN, a bad quaternion or another frame than `base` | |
+| keeps the controllers' targets at the measured arm while only the trajectory controller runs, so switching to an impedance controller never jumps | |
+| cancels a trajectory goal (`08`, `ros2 action`) whose reference leaves the joint ranges (minus 0.1 rad) or moves a joint too fast | 70 % of the joint speed limit |
+| **trips**: a joint above 70 % of its speed limit, the hand 15 mm outside the workspace, a stiffness above the ceiling, a second publisher on a target topic, anything but the gate on a `_safe` topic | |
+
+A trip holds the arm, sets the stiffness to 300/15 and cancels trajectory goals; `./fr3 gate [mode] reset` clears it once the cause is gone. `./fr3 gate [mode] status` prints the state and counters; every event goes to `data/logs/gate_<mode>_<time>.csv`. Limits can be tightened live (`./fr3 ros2 param set /safety_gate joint_speed_fraction 0.5`), never loosened. If the gate is not running, nothing reaches the controllers: the arm holds.
+
+**Live monitor** `./fr3 monitor [mode] [--once]`: a terminal dashboard of the safety gate's state, the target the controller follows, the spring force and torque, joint torques and speeds, and who publishes the targets. Run it in a second terminal.
+
+**VR teleop** (Quest 2): `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]`. The headset app comes from the official store; this only starts the receiving side inside the stack. **By default every target is clamped to the workspace** (`config/lab_config.py`, sim and real alike; the safety gate clamps it again). While a VR node publishes, the stiffness ceiling is 900/30: the gate trips above `k_rot` 30. The start line prints `handler=vr_teleop_clamped.py` and that the target is clamped.
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -601,15 +616,35 @@ Commands:
 
 Switch to the Cartesian controller first, with a target at the current pose so nothing jumps: `./fr3 run <mode> 15 --activate` (for example `./fr3 run real 15 --activate`). While it runs, `./fr3 scale --pos 0.5 --rot 0.3` changes the scales (positions up to the limits printed by the tool). `VR_TELEOP=<file in tools/> ./fr3 vr` picks any other handler.
 
-Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`) or by the lab work (`ksweep_summary.py`, `box_from_points.py`: turns the points of script 07 into safety-box limits). Run any of them with `./fr3 run <name>.py`.
+Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`, `safety_gate.py`) or by the lab work (`ksweep_summary.py`; `box_from_points.py` prints the box 2 cm inside the points of script 07, the rule the workspace numbers came from). Run any of them with `./fr3 run <name>.py`.
 
 **External torque and wrench** (read-only, `real` and `mujoco` modes): `franka_robot_state_broadcaster` publishes about 1000 times a second `/franka_robot_state_broadcaster/external_joint_torques` (JointState, the effort field), `.../external_wrench_in_base_frame` and `.../external_wrench_in_stiffness_frame` (WrenchStamped, the stiffness frame is the TCP). On the real arm it is Franka's own estimate; in the sim it is the load of the contacts on the robot (no noise, bias or filter). `tools/check_external.sh` tests it in the sim (a press on a table must equal the Cartesian spring force); `tools/check_wrench.sh` tests the force in three directions and the moments (where the force acts), in two hand orientations. In the sim the wrench is the exact contact wrench at the TCP, the moments included; a contact on the arm instead of the hand is still reported as a TCP wrench, as on the real arm.
 
-**Sim replay of the real tests** `tools/sim_replay.sh run SUFFIX` (sim stack up; `FR3_SCENE=...` picks the model) replays the 2026-11-19 tests with the real runs' arguments, gains and start poses; `tools/sim_replay.sh compare SUFFIX` prints sim against real per test (`18_sim_vs_real.py`). About 40 minutes for the whole set; `--only NAME ...` for a few.
+**Sim replay of the real tests** `tools/sim_replay.sh run SUFFIX` (sim stack up; it replays on the model the stack started with) replays the 2026-11-19 tests with the real runs' arguments, gains and start poses; `tools/sim_replay.sh compare SUFFIX` prints sim against real per test (`18_sim_vs_real.py`). About 40 minutes for the whole set; `--only NAME ...` for a few.
 
-**Play scene with objects (sim):** `tools/sim_scene.py --objects peg box24 box30 ball` writes `models/scene_play.xml` (a table and the objects; run it again to change them, `--help` for sizes and options), then `FR3_SCENE=scene_play.xml ./fr3 up mujoco --rviz`. RViz shows the objects; their poses are on `/tf` (`base -> object/<name>`). Grasp with `./fr3 gripper mujoco close --width 0.012 --force 20`. `tools/check_gripper.sh` tests the hand and the poses.
+**VR replay** `tools/vr_replay.sh run SUFFIX` / `compare SUFFIX` streams the `/target_pose` of a recorded real VR session into the sim at its own timing (gains 900/30) and compares tracking, TCP and joint torques with the real run (`NAME`, `REAL`, `KT`, `KR`, `MARGIN` pick another session; header of the script).
 
-**Regression tests:** `tools/check_rec.sh` (the recorder, about 1 minute) and `tools/check_heat.sh` (script 19, about 6 minutes). Both need `./fr3 up mujoco`, print PASS or FAIL per check, and delete their own files. Run them after changing `tools/rec_introspection.py` or `scripts/19_heat_cycle.py`.
+**Play scene with objects (sim).** `tools/sim_scene.py --objects peg box24 box30 ball` writes `models/scene_play.xml`: model v5 (arm and fingers) with a table and the objects (`--model v3` for v3; run it again to change the scene, `--help` for sizes). Start it with `FR3_SCENE=scene_play.xml ./fr3 up mujoco --rviz`: this replaces the default model (v4, no fingers) for that start. RViz shows the objects; their poses are on `/tf` (`base -> object/<name>`). Pick up the peg:
+
+```bash
+./fr3 gripper mujoco open
+./fr3 run sim 15 --xyz 0.45 0 0.42 --down --activate --yes
+./fr3 run sim 15 --xyz 0.45 0 0.335 --down --yes
+./fr3 gripper mujoco close --width 0.012 --force 20
+./fr3 run sim 15 --xyz 0.45 0 0.435 --down --yes
+```
+
+**Tests (sim).** Each prints PASS or FAIL per check. The ones marked "own stack" stop any sim stack and start their own test scene; the others need `./fr3 up mujoco`.
+
+| Script | Tests | Time | Run after changing |
+|---|---|---|---|
+| `tools/check_gate.sh` | the safety gate, 14 checks (own stack, v4) | 12 min | `safety_gate.py`, `lab_config.py`, the controller files |
+| `tools/check_gripper.sh` | the simulated hand and object poses (own stack, v5; `GRIP_BASE=v3`) | 3 min | the plugin, a model with fingers |
+| `tools/check_external.sh` | external torques and wrench, a press on a table (own stack, v1) | 3 min | the plugin |
+| `tools/check_wrench.sh` | wrench forces and moments, three presses (own stack, v4) | 5 min | the plugin, v4 |
+| `tools/check_mapping.sh` | the plugin maps joints by name (own stack) | 2 min | the plugin |
+| `tools/check_rec.sh` | the recorder | 1 min | `rec_introspection.py` |
+| `tools/check_heat.sh` | script 19 | 6 min | `19_heat_cycle.py` |
 
 ## 5. Settings you can change
 
@@ -622,7 +657,7 @@ Copy `.env.example` to `.env`; compose reads it automatically. Every line is opt
 | `ROS_DOMAIN_ID`         | 100 (sim, isaac), 101 (real) | ROS domain                                                                                              |
 | `RMW`                   | cyclone                      | `cyclone` or `fastdds`                                                                                  |
 | `ROS_NETWORK_INTERFACE` | lo                           | network interface for Cyclone                                                                           |
-| `FR3_SCENE`             | set by the mode              | the MuJoCo scene in `models/`                                                                           |
+| `FR3_SCENE`             | set by the mode (sim: v4)    | the MuJoCo scene in `models/`; the scene names the model (section 6)                                    |
 | `CONTROLLERS_FILE`      | set by the mode              | the gains file in `config/`                                                                             |
 | `RVIZ_CONFIG`           | asu_fr3.rviz                 | RViz profile in `config/` (used with `--rviz`)                                                          |
 | `ROBOT_IP`              | 172.16.0.2                   | the real arm's address                                                                                  |
@@ -642,7 +677,7 @@ Which gravity set-up each mode uses is chosen for you: the sim holds the arm up 
 | `isaac` | `scene_fric_gravity_v1.xml` (only for the `--standin`) | `controllers_gravity.yaml` | the controllers (`use_gravity_compensation: true`) | true |
 | `real` | none (the real arm loads no scene) | `controllers_real.yaml` | libfranka, in the robot | false |
 
-`controllers.yaml` and `controllers_real.yaml` differ only in `enable_overrun`. `controllers_gravity.yaml` is `controllers.yaml` plus `use_gravity_compensation: true` in the three CRISP controller blocks. In every mode the **joint trajectory controller is the one active at start**; the other motion controllers are loaded but inactive. The lab protocol lowers the Cartesian stiffness first (`./fr3 setk 300 15`).
+`controllers.yaml` and `controllers_real.yaml` differ only in `enable_overrun`. `controllers_gravity.yaml` is `controllers.yaml` plus `use_gravity_compensation: true` in the three CRISP controller blocks. The three CRISP controllers (Cartesian, joint impedance, gravity compensation) read `target_pose_safe` and `target_joint_safe`, which only the safety gate publishes. In every mode the **joint trajectory controller is the one active at start**; the other motion controllers are loaded but inactive. The lab protocol lowers the Cartesian stiffness first (`./fr3 setk 300 15`).
 
 **Controller values** (the same in the three files unless noted; units N/m, N m/rad, N m):
 
@@ -660,12 +695,12 @@ Not set in the files, so the controller's built-in values apply (from reading th
 
 | Model | Scene | What it is | Used for |
 |---|---|---|---|
-| **v4** | `scene_fric_gravcomp_v4.xml` | the most realistic arm: friction from the 11-26 ramps, the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (it makes the sim show the real wrist chatter at `k_rot` 60). Hand welded open, no fingers | **the sim default** |
-| v5 | `scene_fric_gravcomp_v5.xml` | v3 plus v4's torque reading and a 2 ms delay (2 steps of 1 ms). Same as v4 on the 5-min VR session and all gripper checks, but it does not show the real wrist chatter at `k_rot` 60 (v4 does), so it is not the default yet | grasping with the newest arm: `FR3_SCENE=scene_fric_gravcomp_v5.xml` |
-| v3 | `scene_fric_gravcomp_v3.xml` | the fingers and pads, a working gripper (`./fr3 gripper mujoco`), physics every 1 ms; the arm as v4 but without the torque reading and the delay | the play scene (`tools/sim_scene.py`), `check_gripper.sh` (`GRIP_BASE=v5` for v5) |
+| **v4** | `scene_fric_gravcomp_v4.xml` | the most realistic arm: joints 1 and 4 fitted to the real sine sweeps (friction, damping, rotor inertia), the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (with it the sim shows the real wrist chatter at `k_rot` 60). Physics every 2 ms. Hand welded open, no fingers | **the sim default** |
+| v5 | `scene_fric_gravcomp_v5.xml` | v4's arm with fingers and pads and a working gripper; physics every 1 ms, so the delay is 2 steps. Same as v4 on the replayed 5-min VR session; it does not show the wrist chatter at `k_rot` 60, so it is not the default yet | grasping: the play scene, `./fr3 gripper mujoco`, `check_gripper.sh` |
+| v3 | `scene_fric_gravcomp_v3.xml` | v5 without the torque reading and the delay (the first model with fingers) | comparisons only |
 | v1 | `scene_fric_gravcomp_v1.xml`, `scene_fric_gravity_v1.xml`, `scene_fric_v1.xml` | the first friction-tuned arm (one friction level, 2.3 x the real sliding friction) | the Isaac stand-in (`scene_fric_gravity_v1.xml`), old comparisons |
 
-`scene_play.xml` is written by `tools/sim_scene.py` (a table and objects, on the v3 arm). Old experiment models are in `archive/models_old/`. v5 replaces v4 as the default once it shows the wrist chatter too (open: on the 1 ms step it does not; the lab day's sweeps measure the real delay).
+`scene_play.xml` is written by `tools/sim_scene.py` (v5 with a table and objects, section 4). Old experiment models are in `archive/models_old/`. v5 becomes the default once it also shows the wrist chatter; the lab day's sine sweeps measure the real loop delay.
 
 v4's joint values (v1 in brackets where different):
 
@@ -676,7 +711,7 @@ v4's joint values (v1 in brackets where different):
 | `armature` [kg m²] | 0.22 (0.45) | 0.45 | 0.35 | 0.24 (0.35) | 0.06 | 0.06 | 0.06 |
 | torque limit [N m] | 87 | 87 | 87 | 87 | 12 | 12 | 12 |
 
-Two switches at the end of the model file, read by the simulator: `link_side_torque` (1 = report the torque after the gearbox: motor torque minus friction, damping and rotor inertia) and `command_delay_steps` (1 = each torque command acts one physics step late; v4 steps every 2 ms, so 2 ms). The solver setting `noslip_iterations="5"` keeps the arm from creeping under friction; the integrator is `implicitfast`. The gravcomp scenes add `gravcomp="1"` on every body and `actuatorgravcomp="true"` on the joints. The home pose (`READY_Q`) is 0, -45°, 0, -135°, 0, 90°, 45°; the test position `READY_POS` is `0.40 0 0.45` m. The friction numbers are tuned for MuJoCo's soft friction constraint; do not copy them to another simulator as measured values.
+Two switches in the model file's `<custom>` block, read by the simulator: `link_side_torque` (1 = report the torque after the gearbox: motor torque minus friction, damping and rotor inertia) and `command_delay_steps` (N = each torque command acts N physics steps late: v4 1 step of 2 ms, v5 2 steps of 1 ms). The solver setting `noslip_iterations="5"` keeps the arm from creeping under friction; the integrator is `implicitfast`. The gravcomp scenes add `gravcomp="1"` on every body and `actuatorgravcomp="true"` on the joints. The home pose (`READY_Q`) is 0, -45°, 0, -135°, 0, 90°, 45°; the test position `READY_POS` is `0.40 0 0.45` m. The friction numbers are tuned for MuJoCo's soft friction constraint; do not copy them to another simulator as measured values.
 
 **Safety limits** (`config/lab_config.py`; the scripts refuse a target outside the workspace or a speed above the cap). Since 2026-11-27 `sim` and `real` are the same, so a test written in the sim runs unchanged on the arm:
 
@@ -690,7 +725,7 @@ Two switches at the end of the model file, read by the simulator: `link_side_tor
 | corner velocity jump `max_corner_jump` | 0.05 m/s | 0.30 m/s (the heat script stops at every waypoint) |
 | stiffness ceiling (`STIFFNESS_CEILING`; `setk` refuses above, the gate trips above) | 900 / 60 for scripts, 900 / 30 under VR | the same |
 
-The `heat` column is a third profile that a script chooses by calling `lab_config.use_profile("heat")`; only script 19 does. The `real` column is not changed by it. **Guards of script 19** (`HEAT_GUARD` in the same file; all numbers are placeholders to be checked against Desk before the first real run): joint speed limits 2.62 rad/s (joints 1 to 4), 5.26 (5 and 7), 4.18 (6) with 70 % used; the joint ranges of the model with a 0.10 rad margin; at most 80 mm between the hand and the streamed target.
+Only script 19 uses the `heat` profile (`lab_config.use_profile("heat")`). **Joint limits** (`HEAT_GUARD` in the same file, used by script 19 and the safety gate; placeholders until checked against Desk's Watchman): speed 2.62 rad/s (joints 1 to 4), 5.26 (5 and 7), 4.18 (6), of which 70 % is allowed; the model's joint ranges minus 0.10 rad; script 19 also stops at 80 mm between the hand and its target.
 
 **Constants every script shares** (`config/lab_config.py`):
 
@@ -723,7 +758,7 @@ The `heat` column is a third profile that a script chooses by calling `lab_confi
 | endpoint port | 10000 |
 | `./fr3 scale` limits | at most 1.0 for the position scale and for the rotation scale |
 
-**Command defaults.** Most commands take an optional mode first and default to `sim` (`down`, `logs`, `shell`, `run`, `monitor`, `setk`, `rec`, `scale`, `vr`, `ros2`, `exec`, `ctl`); `up` needs a mode, and `gripper` defaults to **real**. `./fr3 ctl` with no verb lists the controllers (`CTL_TIMEOUT` 10 s for `ros2` calls). `./fr3 rec` needs a name and the seconds. `./fr3 cmp` compares all rows unless you give `--tag`; `./fr3 cmp-all` uses the gains tag `k300_15` (`GAINS=...` to change it). `./fr3 setk` refuses more than the ceiling of `lab_config.py` (900 N/m, 60 N m/rad). `./fr3 urdf` writes to `data/urdf/`.
+**Command defaults.** Most commands take an optional mode first and default to `sim` (`down`, `logs`, `shell`, `run`, `monitor`, `setk`, `gate`, `rec`, `scale`, `vr`, `ros2`, `exec`, `ctl`); `up` needs a mode, and `gripper` defaults to **real**. `./fr3 ctl` with no verb lists the controllers (`CTL_TIMEOUT` 10 s for `ros2` calls). `./fr3 rec` needs a name and the seconds. `./fr3 cmp` compares all rows unless you give `--tag`; `./fr3 cmp-all` uses the gains tag `k300_15` (`GAINS=...` to change it). `./fr3 urdf` writes to `data/urdf/`.
 
 **Environment variables the tools read** (besides the ones in section 5):
 
@@ -750,8 +785,9 @@ Which folders your edits reach without a rebuild: `config/`, `models/`, `scripts
 | the Cartesian stiffness, live | `./fr3 setk [mode] 300 15` (k_pos in N/m, k_rot in N m/rad) | at once; lost when the stack restarts |
 | any other controller parameter, live | `./fr3 ros2 [mode] param set /cartesian_impedance_controller <name> <value>`, for example `task.k_pos_x 300.0`, `use_friction false`, `filter.target_pose 0.5`. Numbers with a decimal point (`300.0`, not `300`). List them with `./fr3 ros2 [mode] param list /cartesian_impedance_controller`, read one with `param get`. The joint controller is `/joint_impedance_controller` (for example `nullspace.stiffness 5.0`) | at once; lost when the stack restarts |
 | a controller parameter for good | edit the file of the mode in `config/` (`controllers.yaml` for sim, `controllers_gravity.yaml` for isaac, `controllers_real.yaml` for real), then `./fr3 down` and `./fr3 up <mode>`. Another file for one start: `CONTROLLERS_FILE=name.yaml ./fr3 up sim` | the next start |
-| the simulated arm (friction, armature, mass) | edit a model in `models/` (`fr3_fric_gravcomp_v4.xml` for sim; a change worth keeping goes into a new file, `v5`), then restart. Another scene for one start: `FR3_SCENE=name.xml ./fr3 up sim`. The launch refuses a scene and controllers file that would compensate gravity twice or not at all | the next start |
+| the simulated arm (friction, armature, mass) | edit a model in `models/` (`fr3_fric_gravcomp_v4.xml` is the sim default); a change worth keeping goes into a new file (`v6`) with its own scene. Another scene for one start: `FR3_SCENE=name.xml ./fr3 up sim`; for good: `scene_for` in `./fr3`. The launch refuses a scene and controllers file that would compensate gravity twice or not at all | the next start |
 | the workspace (sim and real) | edit `WORKSPACE` in `config/lab_config.py` (radius, azimuth, z, reach; the comment above it says where each number came from). New corner points: `./fr3 run real 07 --out box_points.csv` | the next script run; the gate at the next stack start |
+| a safety gate limit | edit `GATE` in `config/lab_config.py`; tighter for one session: `./fr3 ros2 param set /safety_gate <name> <value>` | the next stack start; live: at once |
 | ports, domain, image name, RViz profile, robot address | a line in `.env` (copy `.env.example`), see section 5 | the next start |
 | the VR scales | `./fr3 scale [mode] --pos 0.5 --rot 0.3` while it runs, or `--pos` and `--rot` when starting it | at once |
 
@@ -784,8 +820,9 @@ Start `script` first when you sit down (one terminal for the whole lab day), sta
 - `./fr3 logs` shows the stack's output; `./fr3 run 00` shows what is running.
 - "no script numbered N": the message lists the numbered scripts.
 - `./fr3 setk` or `./fr3 ros2 ... param ...` says "Node not found" or "FAILED to set", although the stack is running (the monitor and `./fr3 ctl` work): the ROS daemon inside the container went stale. Reset it and try again: `./fr3 exec <mode> ros2 daemon stop` (for example `./fr3 exec isaac ros2 daemon stop`).
+- Nothing moves although a script runs: `./fr3 gate status`. `TRIPPED`: read the reason, fix it, `./fr3 gate reset`. No status: the gate is not running (stack log: `[gate]`); restart the stack.
 - A script says another controller is active: `./fr3 ctl` lists them.
-- The arm jumps when you switch controllers: set the target first with `./fr3 run 15` (script 15).
+- `./fr3 gripper mujoco ...` fails with "no simulated hand": the stack runs a model without fingers; start it with `FR3_SCENE=scene_fric_gravcomp_v5.xml` or the play scene.
 - Real arm: the user stop stays in your hand, always.
 
 ## 11. Sharing the topics with another computer on the same network
