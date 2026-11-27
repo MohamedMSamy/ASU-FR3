@@ -35,7 +35,7 @@ def main() -> None:
     a = ap.parse_args()
 
     # controller=None: robot.home() switches to the joint_trajectory_controller itself
-    with L.session(a, "08_home.py", controller=None) as (r, lg):
+    with L.session(a, "08_home.py", controller=None, allow_tripped=True) as (r, lg):   # the trajectory controller is not behind the gate: 08 must bring the arm back in while the gate is TRIPPED
         q = np.asarray(r.joint_values, dtype=float)
         dq = np.abs(C.READY_Q - q)
         T = max(5.0, float(dq.max()) / a.max_joint_speed)

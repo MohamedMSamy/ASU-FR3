@@ -79,15 +79,15 @@ def main() -> None:
         raise SystemExit("refusing to run (limits are in lab_config.py LIMITS)")
     lo, hi = path.pts.min(axis=0), path.pts.max(axis=0)
     print(f"  path box: {np.round(lo, 3)} .. {np.round(hi, 3)}")
-    for p in (lo, hi):
-        try:
-            _check(p)
-        except ValueError as exc:
-            print("  !!", exc)
-            if not a.dry_run:
-                raise SystemExit(1)
-
     planned = np.array([path.point(prof.dist(t)) for t in np.arange(0, prof.duration, 1.0 / C.PUBLISH_HZ)])
+    try:                                    # every point of the path, not its box: the workspace is not a box (lab_common.check_path)
+        L.check_bounds(planned[0])            # the shape's start strictly inside (the slack is for where the ARM starts)
+        L.check_path(np.vstack([planned, path.pts]), "the shape")
+        print("  every point of the path is inside the workspace")
+    except ValueError as exc:
+        print("  !!", exc)
+        if not a.dry_run:
+            raise SystemExit("refusing to run")
     if a.dry_run:
         C.LOG_DIR.mkdir(parents=True, exist_ok=True)
         out = C.LOG_DIR / f"plan_{a.shape}_{a.plane}.csv"
@@ -139,11 +139,6 @@ def main() -> None:
                 print(f"  orientation: RMS {rms(ae):.2f} deg, max {np.nanmax(ae):.2f} deg")
         else:
             print("(add --log NAME to record tracking error)")
-
-
-def _check(p):
-    import lab_common as L
-    L.check_bounds(p)
 
 
 if __name__ == "__main__":

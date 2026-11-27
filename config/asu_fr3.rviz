@@ -138,7 +138,27 @@ Visualization Manager:
     Enabled: true
     Head Length: 0.03
     Head Radius: 0.01
-    Name: Pose
+    Name: Raw target (before the safety gate)
+    Shaft Length: 0.08
+    Shaft Radius: 0.004
+    Shape: Axes
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      Filter size: 10
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /target_pose
+    Value: true
+  - Alpha: 1
+    Axes Length: 0.09
+    Axes Radius: 0.006
+    Class: rviz_default_plugins/Pose
+    Color: 0; 200; 80
+    Enabled: true
+    Head Length: 0.03
+    Head Radius: 0.01
+    Name: Safe target (what the controller follows)
     Shaft Length: 0.08
     Shaft Radius: 0.004
     Shape: Axes
@@ -148,7 +168,18 @@ Visualization Manager:
       Filter size: 10
       History Policy: Keep Last
       Reliability Policy: Reliable
-      Value: /target_pose
+      Value: /target_pose_safe
+    Value: true
+  - Class: rviz_default_plugins/MarkerArray
+    Enabled: true
+    Name: Workspace (safety gate)
+    Namespaces: {}
+    Topic:
+      Depth: 1
+      Durability Policy: Transient Local
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /safety_gate/workspace_markers
     Value: true
   - Class: rviz_default_plugins/MarkerArray
     Enabled: true

@@ -80,6 +80,41 @@ def check_bounds(p) -> None:
         raise ValueError(f"point {np.round(p, 3)} is outside the workspace ({why}; mode={C.MODE}). Edit WORKSPACE in lab_config.py if intended.")
 
 
+START_SLACK = 0.015   # m: a path may START this far outside the workspace (an arm resting just past an edge, e.g. after the gate
+                      # clamped it at 300/15) as long as it never goes further out and, once inside, stays inside
+
+
+def outside_by(p) -> float:
+    """How far a point is outside the WORKSPACE [m]; 0 inside."""
+    p = np.asarray(p, dtype=float)
+    if not C.workspace_violation(p):     # inside is decided by the workspace test itself (the clamp's iterations leave ~1e-12 m)
+        return 0.0
+    return max(float(np.linalg.norm(p - C.clamp_to_workspace(p))), 1e-9)
+
+
+def check_path(points, what: str = "path") -> None:
+    """Refuse a whole path BEFORE anything moves. The WORKSPACE is not convex (inner radius, reach sphere): a straight line between two
+    allowed points can leave it, so every point of the path is checked, not just its ends or its bounding box. The first point may
+    be up to START_SLACK outside (see there)."""
+    pts = np.asarray(points, dtype=float).reshape(-1, 3)
+    if not len(pts):
+        return
+    d0 = outside_by(pts[0])
+    if d0 > START_SLACK:
+        raise ValueError(f"{what} starts {d0 * 1000:.0f} mm outside the workspace at {np.round(pts[0], 3)} "
+                         f"({C.workspace_violation(pts[0])}); bring the arm in first (./fr3 run {C.MODE} 08)")
+    worst, came_in = d0, d0 == 0.0
+    for i, p in enumerate(pts[1:], 1):
+        d = outside_by(p)
+        if d == 0.0:
+            came_in = True
+            continue
+        if came_in or d > worst + 1e-6:
+            raise ValueError(f"{what} leaves the workspace at point {i} of {len(pts)}, {np.round(p, 3)} ({C.workspace_violation(p)}); "
+                             f"nothing was moved. Edit WORKSPACE in lab_config.py if intended.")
+        worst = d
+
+
 def _smooth(u: float) -> float:
     """Minimum-jerk time scaling 0..1."""
     return 10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5
@@ -263,12 +298,14 @@ def _sleep_until(t_abs: float) -> None:
 
 
 def stream(r, pose_fn, duration: float, hz: float = C.PUBLISH_HZ) -> None:
-    """Call pose_fn(t) at `hz` for `duration` seconds and send each pose as the target."""
+    """Send pose_fn(t) as the target at `hz` for `duration` seconds. The whole path is computed and checked against the workspace
+    first (check_path): a path that leaves it is refused before anything moves, never halfway."""
     n = max(1, int(round(duration * hz)))
+    start = getattr(r, "target_pose", None)
+    poses = [pose_fn(k / hz) for k in range(1, n + 1)]
+    check_path(([start.position] if start is not None else []) + [p.position for p in poses])
     t0 = time.perf_counter()
-    for k in range(1, n + 1):
-        pose = pose_fn(k / hz)
-        check_bounds(pose.position)
+    for k, pose in enumerate(poses, 1):
         r.set_target(pose=pose)
         _sleep_until(t0 + k / hz)
 
@@ -457,8 +494,42 @@ def confirm_real(args) -> None:
         sys.exit(1)
 
 
+def gate_state(r, wait: float = 2.0):
+    """The safety gate's status (dict) from /safety_gate/status, or None if none arrives within `wait` s (gate not running)."""
+    if FAKE:
+        return {"state": "PASS"}
+    import json
+    import threading
+    from std_msgs.msg import String
+    st = getattr(r, "_lab_gate", None)
+    if st is None:            # subscribe ONCE and keep it: destroying a subscription while crisp_py's thread spins the node can kill
+        st = {"got": {}, "ev": threading.Event()}      # that thread (seen 2026-11-27: an exception in _spin_node)
+
+        def cb(m):
+            try:
+                st["got"] = json.loads(m.data)
+                st["ev"].set()
+            except ValueError:
+                pass
+        st["sub"] = r.node.create_subscription(String, "/safety_gate/status", cb, 10)
+        r._lab_gate = st
+    st["ev"].wait(wait)
+    return dict(st["got"]) or None
+
+
+def check_gate(r) -> None:
+    """Refuse to run while the safety gate is TRIPPED: the controllers would get no new target and the script would 'succeed'
+    without the arm moving (found in the lab-day rehearsal, 2026-11-27). Warn if the gate is not running at all."""
+    g = gate_state(r)
+    if g is None:
+        print("[lab] WARNING: no safety gate status (/safety_gate/status): if the gate is not running, nothing will move. Check the stack log for [gate].")
+    elif g.get("state") == "TRIPPED":
+        raise SystemExit(f"[lab] the safety gate is TRIPPED ({g.get('reason', '')}): nothing would move. Fix the cause, then "
+                         f"./fr3 gate {C.MODE} reset (to bring the arm back in first: ./fr3 run {C.MODE} 08).")
+
+
 @contextmanager
-def session(args, script: str, controller: str | None = C.CARTESIAN_CONTROLLER):
+def session(args, script: str, controller: str | None = C.CARTESIAN_CONTROLLER, allow_tripped: bool = False):
     """connect + confirm + switch controller + logger.
 
     Normal end: the target is left exactly as the script commanded it (nothing changes, nothing can jump).
@@ -467,6 +538,8 @@ def session(args, script: str, controller: str | None = C.CARTESIAN_CONTROLLER):
     """
     confirm_real(args)
     r = connect()
+    if not allow_tripped:
+        check_gate(r)
     lg = None
     stop_here = False
     try:

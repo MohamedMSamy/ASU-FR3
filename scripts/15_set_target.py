@@ -46,6 +46,8 @@ def main() -> None:
 
     L.confirm_real(a)
     r = L.connect()
+    if not a.dry_run:
+        L.check_gate(r)
     try:
         cur = r.end_effector_pose
         pos = np.asarray(a.xyz, dtype=float) if a.xyz else np.asarray(cur.position, dtype=float)

@@ -10,7 +10,7 @@ Waypoints come from a CSV file (default: examples/waypoints_example.csv; a relat
   yaw_deg   rotation of the hand about the vertical axis (default 0 = the DOWN pose)
   settle_s  how long to wait at that point before measuring (default: SETTLE_S in lab_config.py)
 
-All waypoints are checked against the safety box BEFORE anything moves.
+All waypoints, and the straight lines between them (the workspace is not convex), are checked against the workspace BEFORE anything moves.
 
   ./fr3 run 02_waypoints.py --file waypoints_example.csv --log wp
   ./fr3 run real 02_waypoints.py --file my_points.csv --lin-speed 0.03 --log wp
@@ -65,13 +65,16 @@ def main() -> None:
     wps = read_waypoints(path)
     for i, (p, yaw, _) in enumerate(wps, 1):
         L.check_bounds(p)
+    legs = list(zip(wps, wps[1:] + ([] if a.no_return or len(wps) < 2 else [wps[0]])))
+    for i, ((p0, _, _), (p1, _, _)) in enumerate(legs, 1):     # every line between waypoints, before anything moves
+        L.check_path(np.linspace(p0, p1, max(2, int(np.linalg.norm(p1 - p0) / 0.005) + 1)), f"the line from waypoint {i} to the next")
     path_len = sum(np.linalg.norm(wps[i + 1][0] - wps[i][0]) for i in range(len(wps) - 1))
     print(f"{len(wps)} waypoints from {a.file}; path length {path_len:.2f} m; "
           f"about {path_len / a.lin_speed + len(wps) * C.SETTLE_S:.0f}s per pass at {a.lin_speed} m/s")
     for i, (p, yaw, s) in enumerate(wps, 1):
         print(f"  {i:2d}: {np.round(p, 3)}  yaw {yaw:5.1f} deg  settle {s:.1f}s")
     if a.dry_run:
-        print("dry run OK: all points inside the safety box.")
+        print("dry run OK: all points and the lines between them inside the workspace.")
         return
 
     order = list(wps)

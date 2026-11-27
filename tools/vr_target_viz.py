@@ -4,7 +4,7 @@ Subscribes to target_pose (from vr_teleop.py) and the TF base -> fr3_hand_tcp, p
 on vr_target_markers (frame: base):
   - sphere + x/y/z axes (red/green/blue) at the target pose
   - a line from the TCP to the target, with the lead in mm and degrees as text
-  - the safety box (LIMITS of scripts/lab_config.py for CRISP_LAB_MODE) as a translucent blue cube
+  - (the workspace is drawn by the safety gate: /safety_gate/workspace_markers, in config/asu_fr3.rviz)
   - colour: green while the clutch is held (q2r_right_hand_inputs press_middle), grey while it holds
     the last target, red if no target_pose arrived for 'stale_after' s
 RViz (opens with the stack): Add > By topic > /vr_target_markers > MarkerArray, Fixed Frame = base.
@@ -26,13 +26,7 @@ from tf2_ros.buffer import Buffer
 from tf2_ros.transform_listener import TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
-try:  # the safety box, drawn if scripts/lab_config.py can be imported (needs numpy + scipy)
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-    import lab_config as _C
-
-    BOX = (_C.BOUNDS_MIN.tolist(), _C.BOUNDS_MAX.tolist())
-except Exception:  # noqa: BLE001
-    BOX = None
+BOX = None   # the old safety box is gone (2026-11-27): the safety gate draws the real, radial workspace on /safety_gate/workspace_markers
 
 S = math.sqrt(0.5)
 

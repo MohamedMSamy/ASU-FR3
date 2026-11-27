@@ -45,9 +45,9 @@ def main() -> None:
             tilt = L.down_angle_deg(cur.orientation)
             yaw = float(np.degrees((cur.orientation * C.DOWN.inv()).as_rotvec()[2]))
             p = cur.position
-            inside = bool(np.all(p >= C.BOUNDS_MIN) and np.all(p <= C.BOUNDS_MAX))
+            inside = not C.workspace_violation(p)
             print(f"   pos {np.round(p, 4)}  yaw {yaw:6.1f} deg  hand {tilt:4.1f} deg from down"
-                  + ("" if inside else "   !! OUTSIDE the safety box (will be refused on playback)"))
+                  + ("" if inside else "   !! OUTSIDE the workspace (will be refused on playback): " + C.workspace_violation(p)))
             if tilt > 5:
                 print("   note: hand is tilted; playback will point it straight down")
             rows.append((p[0], p[1], p[2], yaw))

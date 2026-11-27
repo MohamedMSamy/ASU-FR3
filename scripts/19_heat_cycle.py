@@ -579,11 +579,12 @@ def table_of_legs(args):
         for wp, pose in zip(seq, poses):
             leg = Leg(cur, pose, v, args.accel, w)
             rows.append((name, wp.name, leg.length, np.degrees(leg.ang), leg.duration, leg.v_peak, leg.a_peak, np.degrees(leg.w_peak)))
-            cur = pose
-            try:
+            try:                          # the whole straight line, not just its end: the workspace is not convex (inner radius)
                 L.check_bounds(pose.position)
+                L.check_path(np.linspace(cur.position, pose.position, max(2, int(leg.length / 0.005) + 1)), f"the move to {wp.name}")
             except ValueError as exc:
                 problems.append(f"{name} {wp.name}: {exc}")
+            cur = pose
             if v > C.LIM["max_lin_speed"] + 1e-9:
                 problems.append(f"{name}: speed {v} above the cap {C.LIM['max_lin_speed']}")
             if args.accel > C.LIM["max_accel"] + 1e-9:
@@ -609,11 +610,11 @@ def table_of_legs(args):
             path, v_eff, kappa = shape_speed(key, args.lin_speed)
             lo, hi = path.pts.min(axis=0), path.pts.max(axis=0)
             rows.append((key + ("*" if v_eff < args.lin_speed - 1e-9 else ""), "shape", path.length, 0.0, path.length / v_eff, v_eff, v_eff ** 2 * kappa, 0.0))
-            for p in (lo, hi):
-                try:
-                    L.check_bounds(p)
-                except ValueError as exc:
-                    problems.append(f"{key}: {exc}")
+            try:                          # every point of the shape, not its box (lab_common.check_path)
+                L.check_bounds(path.pts[0])
+                L.check_path(path.pts, f"the shape {key}")
+            except ValueError as exc:
+                problems.append(f"{key}: {exc}")
     print("\nMOTIONS (what the arm will do, one line per move; the hand always stops at the end of a move)")
     print(f"  {'motion':8s} {'moves to':22s} {'length':>8s} {'wrist turn':>10s} {'takes':>7s} {'top speed':>10s} {'top accel':>10s} {'wrist rate':>11s}")
     print(f"  {'':8s} {'':22s} {'(m)':>8s} {'(deg)':>10s} {'(s)':>7s} {'(m/s)':>10s} {'(m/s^2)':>10s} {'(deg/s)':>11s}")
@@ -840,8 +841,8 @@ def main():
         C.HEAT_GUARD["speed_fraction"] = a.guard_speed_fraction
 
     g = C.HEAT_GUARD
-    lo, hi = C.BOUNDS_MIN, C.BOUNDS_MAX
-    print(f"[heat] LIMITS ('{a.profile}' profile): the hand stays inside x {lo[0]:.2f}..{hi[0]:.2f}, y {lo[1]:.2f}..{hi[1]:.2f}, z {lo[2]:.2f}..{hi[2]:.2f} m. "
+    w = C.WORKSPACE
+    print(f"[heat] LIMITS ('{a.profile}' profile): the hand stays inside the workspace: radius {w['r_min']}..{w['r_max']} m, azimuth {w['az_min_deg']}..{w['az_max_deg']} deg, z {w['z_min']}..{w['z_max']} m. "
           f"Speed asked {C.LIM['lin_speed']} m/s (never above {C.LIM['max_lin_speed']}), acceleration {a.accel} m/s^2 (never above {C.LIM['max_accel']}), wrist turn {C.LIM['ang_speed']} rad/s.")
     print(f"[heat] SAFETY STOP: the script stops and holds the arm where it is if a joint turns faster than {g['speed_fraction'] * 100:.0f} % of its limit "
           f"({', '.join(f'j{k + 1} {v:.2f}' for k, v in enumerate(g['speed_fraction'] * g['joint_speed_limit']))} rad/s), if a joint gets within {g['range_margin']} rad of its end, "

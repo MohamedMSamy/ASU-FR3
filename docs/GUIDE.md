@@ -67,7 +67,7 @@ Only one stack of each mode runs at a time. The running stack has its own ROS do
 
 `--no-switch` exists only on the scripts that switch to the Cartesian controller by themselves (01, 02, 03, 04, 09, 10). Scripts 00, 06, 11, 12, 14 and 16 take none of these (they do not move the arm, or they are offline).
 
-Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The limits are the same in sim and real: the scripts refuse a target outside the workspace (`WORKSPACE` in `config/lab_config.py`, section 6) or a speed above the cap, and every target also passes the safety gate (section 4).
+Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The limits are the same in sim and real: the scripts refuse a target outside the workspace (`WORKSPACE` in `config/lab_config.py`, section 6) or a speed above the cap, and every target also passes the safety gate (section 4). Every point of a path is checked before anything moves (the workspace is not a box: a straight line between two allowed points can cut inside the inner radius), so a script refuses a bad path at the start, never halfway; a path may start up to 15 mm outside (an arm resting just past an edge) if it moves inward. While the gate is TRIPPED the scripts refuse to start (`08` excepted, to bring the arm back).
 
 Overview:
 
@@ -600,7 +600,7 @@ Commands:
 | cancels a trajectory goal (`08`, `ros2 action`) whose reference leaves the joint ranges (minus 0.1 rad), moves a joint too fast, or takes the hand more than 5 mm out of the workspace (the arm stops at the edge) | 70 % of the joint speed limit; `WORKSPACE` |
 | **trips**: a joint above 70 % of its speed limit, the hand 15 mm outside the workspace, a stiffness above the ceiling, a second publisher on a target topic, anything but the gate on a `_safe` topic | |
 
-A trip holds the arm, sets the stiffness to 300/15 and cancels trajectory goals; `./fr3 gate [mode] reset` clears it once the cause is gone. `./fr3 gate [mode] status` prints the state and counters; every event goes to `data/logs/gate_<mode>_<time>.csv`. Limits can be tightened live (`./fr3 ros2 param set /safety_gate joint_speed_fraction 0.5`), never loosened. If the gate is not running, nothing reaches the controllers: the arm holds.
+RViz (`--rviz`) draws the workspace as a wireframe, green, red while TRIPPED, with the raw target (red axes) and the safe target the controller follows (green axes). `tools/try_trip.sh [speed|stiffness|publisher|trajectory|all]` trips the gate on purpose in your running sim so you can watch it. A trip holds the arm, sets the stiffness to 300/15 and cancels trajectory goals; `./fr3 gate [mode] reset` clears it once the cause is gone. `./fr3 gate [mode] status` prints the state and counters; every event goes to `data/logs/gate_<mode>_<time>.csv`. Limits can be tightened live (`./fr3 ros2 param set /safety_gate joint_speed_fraction 0.5`), never loosened. If the gate is not running, nothing reaches the controllers: the arm holds.
 
 **Live monitor** `./fr3 monitor [mode] [--once]`: a terminal dashboard of the safety gate's state, the target the controller follows, the spring force and torque, joint torques and speeds, and who publishes the targets. Run it in a second terminal.
 
@@ -646,6 +646,7 @@ Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspe
 | `tools/check_wrench.sh` | wrench forces and moments, three presses (own stack, v4) | 5 min | the plugin, v4 |
 | `tools/check_mapping.sh` | the plugin maps joints by name (own stack) | 2 min | the plugin |
 | `tools/check_render_topics.sh` | the topics a renderer needs: rates, the scene rebuilt from the markers, object poses, fingers (own stack, play scene) | 3 min | the plugin, `sim_scene.py`, `docs/RENDER_INTERFACE.md` |
+| `tools/check_paths.sh` | every path is checked against the workspace before moving: all edges, a line cutting the inner radius, the start slack (own stack) | 4 min | `lab_common.py`, the scripts, `WORKSPACE` |
 | `tools/check_rec.sh` | the recorder | 1 min | `rec_introspection.py` |
 | `tools/check_heat.sh` | script 19 | 6 min | `19_heat_cycle.py` |
 

@@ -7,7 +7,8 @@ and turn it about the vertical (ring).  Right-click the marker for a menu:
   * "Level hand"   removes the tilt again (keeps position and yaw).
 
 The script is the ONLY thing publishing the target, and it goes through the same safety code as the other scripts:
-  * the goal is clamped to the safety box in lab_config.py (the marker snaps back to the box edge)
+  * the goal is clamped to the WORKSPACE in lab_config.py (the marker snaps back to its edge); so is every step of the target on its
+    way there (a straight line between two allowed points can cut inside the inner radius), so dragging never stops the script
   * the tilt of the hand away from straight down is limited to --max-tilt degrees (the marker snaps back)
   * the target moves towards the goal at --lin-speed / --ang-speed only (no jumps, however fast you drag)
   * Ctrl+C holds the current pose, the logger (--log) works as usual
@@ -138,7 +139,7 @@ def main() -> None:
             q = [fb.pose.orientation.x, fb.pose.orientation.y, fb.pose.orientation.z, fb.pose.orientation.w]
             tool = Rotation.from_quat(q) * C.DOWN
             tool, tilted = limit_tilt(tool, a.max_tilt)
-            clamped = np.clip(p, C.BOUNDS_MIN, C.BOUNDS_MAX)
+            clamped = C.clamp_to_workspace(p)
             with lock:
                 goal["pos"], goal["rot"] = clamped, tool
             if tilted or not np.allclose(clamped, p):             # snap the marker back inside the limits
@@ -175,7 +176,9 @@ def main() -> None:
         publish_marker()
         print(f"\nmarker '{NAME}' published on /{a.ns}/update  (frame {C.BASE_FRAME})")
         print("RViz: Add -> By topic -> InteractiveMarkers (fixed frame: base). Drag the marker; right-click for the menu; Ctrl+C holds the pose.")
-        print(f"safety box {C.BOUNDS_MIN} .. {C.BOUNDS_MAX} m, speed {a.lin_speed} m/s, {a.ang_speed} rad/s, max tilt {a.max_tilt} deg\n")
+        w = C.WORKSPACE
+        print(f"workspace r {w['r_min']}..{w['r_max']} m, azimuth {w['az_min_deg']}..{w['az_max_deg']} deg, z {w['z_min']}..{w['z_max']} m; "
+              f"speed {a.lin_speed} m/s, {a.ang_speed} rad/s, max tilt {a.max_tilt} deg\n")
         if lg:
             lg.mark("drag")
 
@@ -198,7 +201,7 @@ def main() -> None:
             ang = float(delta.magnitude())
             frac = 1.0 if ang <= a.ang_speed * DT else a.ang_speed * DT / ang
             nrot = cur.orientation * Rotation.from_rotvec(delta.as_rotvec() * frac)
-            L.check_bounds(npos)
+            npos = C.clamp_to_workspace(npos)       # each step on the boundary at worst (the line to the goal may cut a corner)
             r.set_target(pose=L.Pose(npos, nrot))
             now = time.perf_counter() - t0
             if now - last_print >= 2.0:

@@ -24,6 +24,9 @@ Phase 2 (2026-11-27):
     controller then holds where it is, at the edge). Any other trip while it is active cancels the goals too.
   * a publisher other than the gate on /target_pose_safe or /target_joint_safe TRIPS (it would bypass every check).
 
+RViz: /safety_gate/workspace_markers (MarkerArray, transient local, 1 Hz) draws the WORKSPACE as a wireframe in `base`: green, red
+while TRIPPED (config/asu_fr3.rviz shows it with the raw and the safe target).
+
 If the gate dies, the controllers receive nothing new and hold the last target. Status: /safety_gate/status (JSON string, 10 Hz);
 events: data/logs/gate_<mode>_<time>.csv (one row per state change or new kind of limit, flushed). Every limit is in lab_config.GATE.
 """
@@ -53,6 +56,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data  # n
 from scipy.spatial.transform import Rotation, Slerp  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
+from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
+from geometry_msgs.msg import Point  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
 G = dict(C.GATE)      # live copy: TIGHTER values may be set with ros2 param set /safety_gate <name> <value> (never looser than lab_config)
@@ -114,12 +119,17 @@ class Gate(Node):
         self.pub_pose = self.create_publisher(PoseStamped, "target_pose_safe", rel)
         self.pub_joint = self.create_publisher(JointState, "target_joint_safe", rel)
         self.pub_status = self.create_publisher(String, "safety_gate/status", 10)
+        self.pub_ws = self.create_publisher(MarkerArray, "safety_gate/workspace_markers",
+                                            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.ws_lines = self.workspace_lines()
+        self.create_timer(1.0, self.publish_workspace)
         # best effort subscriptions accept both reliable and best-effort publishers
         self.create_subscription(PoseStamped, "target_pose", self.on_target, qos_profile_sensor_data)
         self.create_subscription(JointState, "target_joint", self.on_target_joint, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "current_pose", self.on_pose, qos_profile_sensor_data)
         self.create_subscription(JointState, C.JOINT_STATE_TOPIC, self.on_joints, qos_profile_sensor_data)
         self.create_subscription(JointTrajectoryControllerState, f"/{JTC}/controller_state", self.on_jtc, qos_profile_sensor_data)
+        self.jtc_bad = ""           # what is wrong with the trajectory controller's current reference ("" = nothing)
         self.fk = None              # (pinocchio model, data, TCP frame id, q index per arm joint) once /robot_description arrived
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, "/robot_description", self.on_description, latched)
@@ -255,12 +265,19 @@ class Gate(Node):
         return np.array(data.oMf[fid].translation)
 
     def on_jtc(self, m):
-        if self.active is None or JTC not in self.active or self.state == "TRIPPED":
+        if self.active is None or JTC not in self.active:
+            self.jtc_bad = ""
             return
         idx = {n: i for i, n in enumerate(m.joint_names)}
         if not all(n in idx for n in JN) or len(m.reference.positions) < len(m.joint_names):
             return
         q = np.array([m.reference.positions[idx[n]] for n in JN])
+        if len(m.feedback.positions) == len(m.joint_names):
+            fb = np.array([m.feedback.positions[idx[n]] for n in JN])
+            if np.any(np.abs(q - fb) > 0.5):   # not a real reference (seen at start-up: j1 48 rad); real tracking is never 0.5 rad off
+                self.event("jtc_ignored", f"trajectory reference {np.round(q, 2).tolist()} is far from the joints {np.round(fb, 2).tolist()}: "
+                           "sample ignored", level="warn")
+                return
         bad = []
         out = (q < LO) | (q > HI)
         if np.any(out):
@@ -276,7 +293,8 @@ class Gate(Node):
             if np.any(v > G["joint_speed_fraction"]):
                 j = int(np.argmax(v))
                 bad.append(f"joint {j + 1} reference speed {v[j] * VMAX[j]:.2f} rad/s above {G['joint_speed_fraction']:.0%} of {VMAX[j]:.2f}")
-        if bad:
+        self.jtc_bad = "; ".join(bad)
+        if bad and self.state != "TRIPPED":
             self.trip("trajectory: " + "; ".join(bad))
 
     def sane_frame(self, frame):
@@ -510,6 +528,8 @@ class Gate(Node):
         for topic in SAFE_TOPICS:
             if any(i.node_name != self.get_name() for i in self.get_publishers_info_by_topic(topic)):
                 why.append(f"something other than the gate still publishes on /{topic}")
+        if self.jtc_bad:
+            why.append(f"the trajectory controller holds a reference outside the limits ({self.jtc_bad[:80]}): bring the arm back with 08 first")
         if why:
             res.success, res.message = False, "reset refused: " + "; ".join(why)
             self.event("reset", res.message, force=True, level="warn")
@@ -518,6 +538,54 @@ class Gate(Node):
         self.set_state("HOLD", "reset: the next target starts from the measured pose")
         res.success, res.message = True, "reset: output restarts from the measured pose"
         return res
+
+    def workspace_lines(self):
+        """Segments (pairs of points) outlining the WORKSPACE: radius r_min..r_max(z) about the base axis, azimuth az_min..az_max,
+        z_min..z_max, r_max(z) cut by the reach sphere around the shoulder. Slices at several heights, the corners joined."""
+        w = C.WORKSPACE
+        sh, reach = np.asarray(w["shoulder"], float), float(w["reach"])
+        az = np.radians(np.linspace(w["az_min_deg"], w["az_max_deg"], 40))
+        def r_out(z):
+            dz = z - sh[2]
+            return min(w["r_max"], float(np.sqrt(max(reach ** 2 - dz ** 2, 0.0))))
+        zs = np.linspace(w["z_min"], w["z_max"], 7)
+        P = lambda r, a, z: (r * np.cos(a), r * np.sin(a), z)  # noqa: E731
+        seg = []
+        for z in zs:
+            ro = r_out(z)
+            if ro <= w["r_min"]:
+                continue
+            for r in (w["r_min"], ro):                                   # inner and outer arc at this height
+                seg += [(P(r, a0, z), P(r, a1, z)) for a0, a1 in zip(az[:-1], az[1:])]
+            for a in (az[0], az[-1]):                                    # the two azimuth edges
+                seg.append((P(w["r_min"], a, z), P(ro, a, z)))
+        zf = np.linspace(w["z_min"], w["z_max"], 30)                     # vertical edges, the outer ones following the reach cut
+        for a in (az[0], az[-1]):
+            for rf in (lambda z: w["r_min"], r_out):
+                seg += [(P(rf(z0), a, z0), P(rf(z1), a, z1)) for z0, z1 in zip(zf[:-1], zf[1:]) if r_out(z0) > w["r_min"]]
+        return seg
+
+    def publish_workspace(self):
+        m = Marker()
+        m.header.frame_id = C.BASE_FRAME
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.ns, m.id, m.type, m.action = "workspace", 0, Marker.LINE_LIST, Marker.ADD
+        m.pose.orientation.w = 1.0
+        m.scale.x = 0.003
+        tripped = self.state == "TRIPPED"
+        m.color.r, m.color.g, m.color.b, m.color.a = (1.0, 0.15, 0.1, 0.9) if tripped else (0.2, 0.85, 0.35, 0.6)
+        for a, b in self.ws_lines:
+            m.points += [Point(x=float(a[0]), y=float(a[1]), z=float(a[2])), Point(x=float(b[0]), y=float(b[1]), z=float(b[2]))]
+        t = Marker()
+        t.header = m.header
+        t.ns, t.id, t.type, t.action = "workspace", 1, Marker.TEXT_VIEW_FACING, Marker.ADD
+        w = C.WORKSPACE
+        t.pose.position.x, t.pose.position.z = float(w["r_max"]) * 0.8, float(w["z_max"]) + 0.05
+        t.pose.orientation.w = 1.0
+        t.scale.z = 0.03
+        t.color = m.color
+        t.text = f"workspace (gate {self.state})"
+        self.pub_ws.publish(MarkerArray(markers=[m, t]))
 
     def publish_status(self):
         s = dict(state=self.state, reason=self.reason, counts=self.count, stiffness=self.k, max_dq_frac=round(self.max_dq_frac, 3),
