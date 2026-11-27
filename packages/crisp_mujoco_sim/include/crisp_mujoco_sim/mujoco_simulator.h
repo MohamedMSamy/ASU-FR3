@@ -114,7 +114,9 @@ public:
   // RViz markers (/mujoco/object_markers, 30 Hz, frame base): every box, cylinder, sphere or capsule geom of the free objects and of
   // the world body (tables; planes are left out), so the scene's objects can be seen next to the robot model.
   std::vector<int> mk_geom;
-  std::vector<double> mk_pose;    // 7 per geom: x y z qw qx qy qz
+  std::vector<double> mk_pose;    // 7 per geom: x y z qw qx qy qz, fixed, in the frame of its body (mk_frame)
+  std::vector<std::string> mk_frame;   // "base" (world geom) or the object's /tf frame
+  std::vector<std::string> mk_text;    // the geom's name
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr mk_pub;
   rclcpp::TimerBase::SharedPtr mk_timer;
   void buildObjects(const rclcpp::Logger & logger);

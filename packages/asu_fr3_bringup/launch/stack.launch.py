@@ -296,8 +296,10 @@ def generate_launch_description():
                 namespace=arm_prefix,
                 output="screen",
                 parameters=[
-                    {"arm_id": arm_id},
-                    PathJoinSubstitution([FindPackageShare("franka_gripper"), "config", "franka_gripper_node.yaml"]),
+                    # franka_gripper_node.yaml's values, except state_publish_rate: 100 instead of the real node's 15 Hz, which makes a
+                    # rendered close (Isaac) visibly jerky. (Given after that file, the 15 Hz of its "/**" block still won.)
+                    {"arm_id": arm_id, "state_publish_rate": 100, "feedback_publish_rate": 30, "default_speed": 0.1,
+                     "default_grasp_epsilon.inner": 0.005, "default_grasp_epsilon.outer": 0.005},
                 ],
                 condition=IfCondition(
                     PythonExpression(["'", load_gripper, "' == 'true' and '", mode, "' == 'mujoco'"])

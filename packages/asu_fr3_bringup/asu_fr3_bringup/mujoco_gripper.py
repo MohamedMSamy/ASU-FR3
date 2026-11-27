@@ -2,7 +2,7 @@
 
 Started by stack.launch.py in the mujoco mode under the real node's name (franka_gripper), so scripts see the same interface as on
 the real arm: actions ~/homing, ~/move, ~/grasp (franka_msgs) and ~/gripper_action (control_msgs/GripperCommand), service ~/stop,
-topic ~/joint_states at 15 Hz with each finger at width/2, velocity and effort 0 (the real hand reports no force either).
+topic ~/joint_states (15 Hz like the real node; the stack launches it at 100 Hz for rendering) with each finger at width/2, velocity and effort 0 (the real hand reports no force either).
 
 The fingers themselves are moved by the MuJoCo plugin's finger controller (/mujoco_hand/command [target width, speed, max force],
 /mujoco_hand/state [width, width rate, force per finger, reference]); this node only turns actions into those commands and decides

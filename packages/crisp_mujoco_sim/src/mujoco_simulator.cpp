@@ -171,7 +171,31 @@ void MuJoCoSimulator::buildObjects(const rclcpp::Logger & logger)
       mk_geom.push_back(g);
     }
   }
+  // each marker in the frame of its body (an object's /tf frame, or base for the world), at the geom's fixed offset in that body:
+  // a renderer (Isaac) can attach the shape to the frame once and move it with /tf. ns = the frame, text = the geom's name.
   mk_pose.assign(7 * mk_geom.size(), 0.0);
+  mk_frame.assign(mk_geom.size(), "base");
+  mk_text.assign(mk_geom.size(), "");
+  for (size_t i = 0; i < mk_geom.size(); ++i)
+  {
+    const int g = mk_geom[i];
+    const int b = m->geom_bodyid[g];
+    for (int k = 0; k < 3; ++k)
+    {
+      mk_pose[7 * i + k] = m->geom_pos[3 * g + k];
+    }
+    for (int k = 0; k < 4; ++k)
+    {
+      mk_pose[7 * i + 3 + k] = m->geom_quat[4 * g + k];
+    }
+    const auto it = std::find(obj_body.begin(), obj_body.end(), b);
+    if (it != obj_body.end())
+    {
+      mk_frame[i] = obj_frame[it - obj_body.begin()];
+    }
+    const char * gname = mj_id2name(m, mjOBJ_GEOM, g);
+    mk_text[i] = gname ? gname : "";
+  }
   RCLCPP_INFO_STREAM(logger, "markers: " << mk_geom.size() << " geoms (objects and world boxes/cylinders/spheres) on /mujoco/object_markers");
   RCLCPP_INFO_STREAM(logger, "objects: " << obj_body.size() << " free bod" << (obj_body.size() == 1 ? "y" : "ies")
                      << (obj_body.empty() ? "" : ", poses on /tf (base -> object/<name>, 100 Hz):") << list);
@@ -184,15 +208,6 @@ void MuJoCoSimulator::copyObjectPoses()
     return;
   }
   std::lock_guard<std::mutex> lock(obj_mutex);
-  for (size_t i = 0; i < mk_geom.size(); ++i)
-  {
-    const int g = mk_geom[i];
-    for (int k = 0; k < 3; ++k)
-    {
-      mk_pose[7 * i + k] = d->geom_xpos[3 * g + k];
-    }
-    mju_mat2Quat(&mk_pose[7 * i + 3], d->geom_xmat + 9 * g);
-  }
   for (size_t i = 0; i < obj_body.size(); ++i)
   {
     const int b = obj_body[i];
@@ -227,8 +242,9 @@ void MuJoCoSimulator::startSimNode()
         const double * sz = m->geom_size + 3 * g;
         visualization_msgs::msg::Marker k;
         k.header.stamp = stamp;
-        k.header.frame_id = "base";
-        k.ns = "mujoco";
+        k.header.frame_id = mk_frame[i];
+        k.ns = mk_frame[i] == "base" ? "world" : mk_frame[i];
+        k.text = mk_text[i];
         k.id = g;
         k.action = visualization_msgs::msg::Marker::ADD;
         switch (m->geom_type[g])

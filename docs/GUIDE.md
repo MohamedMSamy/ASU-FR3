@@ -634,6 +634,8 @@ Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspe
 ./fr3 run sim 15 --xyz 0.45 0 0.435 --down --yes
 ```
 
+**Rendering in Isaac Sim (VLA team):** everything a renderer needs is on topics (joints, fingers, object poses, the shapes); `docs/RENDER_INTERFACE.md` lists them. `tools/record_render_bag.sh` records them while the arm picks up the peg (`data/bags/`), so the Isaac side can be built without our stack.
+
 **Tests (sim).** Each prints PASS or FAIL per check. The ones marked "own stack" stop any sim stack and start their own test scene; the others need `./fr3 up mujoco`.
 
 | Script | Tests | Time | Run after changing |
@@ -643,6 +645,7 @@ Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspe
 | `tools/check_external.sh` | external torques and wrench, a press on a table (own stack, v1) | 3 min | the plugin |
 | `tools/check_wrench.sh` | wrench forces and moments, three presses (own stack, v4) | 5 min | the plugin, v4 |
 | `tools/check_mapping.sh` | the plugin maps joints by name (own stack) | 2 min | the plugin |
+| `tools/check_render_topics.sh` | the topics a renderer needs: rates, the scene rebuilt from the markers, object poses, fingers (own stack, play scene) | 3 min | the plugin, `sim_scene.py`, `docs/RENDER_INTERFACE.md` |
 | `tools/check_rec.sh` | the recorder | 1 min | `rec_introspection.py` |
 | `tools/check_heat.sh` | script 19 | 6 min | `19_heat_cycle.py` |
 
