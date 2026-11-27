@@ -59,6 +59,14 @@ public:
   std::vector<double> fric_fc;
   std::vector<double> fric_vs;
   bool buildFriction(const rclcpp::Logger & logger);
+  // Joint torque reading (eff_state, robot state tau_J): link side like the real torque sensors (after the gearbox) if the model has
+  // <numeric name="link_side_torque" data="1"/>, else the actuator torque alone (the old reading, which includes the joint friction).
+  bool link_side = false;
+  std::vector<double> tau_link;
+  void updateLinkTorque();
+  // Torque command delay: ring buffer of the last N+1 commands (empty: no delay), <numeric name="command_delay_steps" data="N"/>.
+  std::vector<std::vector<double>> cmd_hist;
+  size_t hist_pos = 0;
 
   // Emulated Franka robot state (the fr3/robot_state interface of franka_hardware), so franka_broadcasters'
   // ExternalTorquesBroadcaster and ExternalWrenchBroadcaster run unchanged in the sim. Filled after every step:

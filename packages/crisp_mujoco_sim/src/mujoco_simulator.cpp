@@ -28,9 +28,23 @@ void MuJoCoSimulator::controlCBImplTorque([[maybe_unused]] const mjModel * m, mj
   command_mutex.lock();
 
   // torque control, through the actuator that drives each ros2_control joint (found by name in buildMapping)
+  // with <numeric name="command_delay_steps" data="N"/> the torque applied is the command of N physics steps ago (N = 0: as before)
+  const size_t nd = cmd_hist.size();
   for (size_t i = 0; i < eff_cmd.size() && i < act_id.size(); ++i)
   {
-    d->ctrl[act_id[i]] = eff_cmd[i];
+    if (nd > 1)
+    {
+      cmd_hist[hist_pos][i] = eff_cmd[i];
+      d->ctrl[act_id[i]] = cmd_hist[(hist_pos + 1) % nd][i];
+    }
+    else
+    {
+      d->ctrl[act_id[i]] = eff_cmd[i];
+    }
+  }
+  if (nd > 1)
+  {
+    hist_pos = (hist_pos + 1) % nd;
   }
   command_mutex.unlock();
 
@@ -314,7 +328,7 @@ void MuJoCoSimulator::updateRobotState()
   {
     rs.q[i] = d->qpos[qpos_adr[i]];
     rs.dq[i] = d->qvel[dof_adr[i]];
-    rs.tau_J[i] = d->qfrc_actuator[dof_adr[i]];
+    rs.tau_J[i] = link_side ? tau_link[i] : d->qfrc_actuator[dof_adr[i]];
     rs.tau_J_d[i] = d->ctrl[act_id[i]];
   }
   // external joint torques: every contact between a robot body and something that is not the robot
@@ -556,7 +570,49 @@ bool MuJoCoSimulator::buildFriction(const rclcpp::Logger & logger)
                        << ", damping " << m->dof_damping[dof]);
   }
   RCLCPP_INFO_STREAM(logger, "friction: hybrid law on " << count << " of " << n << " joints" << (count ? "" : " (none: frictionloss alone, as before)"));
+  // link-side joint torque (off unless the model has <numeric name="link_side_torque" data="1"/>)
+  const int lst = mj_name2id(m, mjOBJ_NUMERIC, "link_side_torque");
+  link_side = lst >= 0 && m->numeric_size[lst] >= 1 && m->numeric_data[m->numeric_adr[lst]] != 0.0;
+  tau_link.assign(n, 0.0);
+  RCLCPP_INFO_STREAM(logger, "joint torque reading: " << (link_side ? "link side (actuator + joint friction + damping - rotor inertia x acceleration)"
+                                                                     : "actuator torque (as before)"));
+  // torque command delay (off unless the model has <numeric name="command_delay_steps" data="N"/>, N >= 1)
+  const int cds = mj_name2id(m, mjOBJ_NUMERIC, "command_delay_steps");
+  const int delay = (cds >= 0 && m->numeric_size[cds] >= 1) ? static_cast<int>(std::lround(m->numeric_data[m->numeric_adr[cds]])) : 0;
+  if (delay < 0 || delay > 100)
+  {
+    RCLCPP_ERROR_STREAM(logger, "<numeric name=\"command_delay_steps\"> must be 0 to 100, it is " << delay);
+    return false;
+  }
+  cmd_hist.assign(delay > 0 ? delay + 1 : 0, std::vector<double>(n, 0.0));
+  hist_pos = 0;
+  RCLCPP_INFO_STREAM(logger, "torque command delay: " << delay << " physics steps (" << delay * m->opt.timestep * 1000.0 << " ms)"
+                                                      << (delay ? "" : ", none (as before)"));
   return true;
+}
+
+void MuJoCoSimulator::updateLinkTorque()
+{
+  // The real FR3's joint torque sensors sit after the gearbox: they read the load on the link, not the motor's effort. The gearbox friction,
+  // the viscous part and the rotor inertia (armature) are paid on the motor side. So: link torque = actuator + friction forces (they oppose
+  // the motion, or carry part of the load at rest) + damping force - armature x acceleration. Called after mj_step2 (constraint forces valid).
+  if (!link_side)
+  {
+    return;
+  }
+  std::vector<double> fl(m->nv, 0.0);
+  for (int r = 0; r < d->nefc; ++r)
+  {
+    if (d->efc_type[r] == mjCNSTR_FRICTION_DOF)
+    {
+      fl[d->efc_id[r]] += d->efc_force[r];   // the dof-friction row's Jacobian is the unit vector of its dof
+    }
+  }
+  for (size_t i = 0; i < tau_link.size(); ++i)
+  {
+    const int k = dof_adr[i];
+    tau_link[i] = d->qfrc_actuator[k] + fl[k] + d->qfrc_damper[k] + d->qfrc_applied[k] - m->dof_armature[k] * d->qacc[k];
+  }
 }
 
 void MuJoCoSimulator::setJointNames(const std::vector<std::string> & names)
@@ -730,6 +786,7 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
 
     // the contact forces of this step exist now: refresh the emulated Franka robot state
     state_mutex.lock();
+    updateLinkTorque();
     updateRobotState();
     state_mutex.unlock();
     copyObjectPoses();
@@ -773,7 +830,8 @@ void MuJoCoSimulator::syncStates()
   {
     pos_state[i] = d->qpos[qpos_adr[i]];
     vel_state[i] = d->qvel[dof_adr[i]];
-    eff_state[i] = d->qfrc_actuator[dof_adr[i]];
+    // link side: the value of the last full step (computed in updateLinkTorque after mj_step2; mj_step1 has no constraint forces yet)
+    eff_state[i] = (link_side && i < tau_link.size()) ? tau_link[i] : d->qfrc_actuator[dof_adr[i]];
   }
 }
 
