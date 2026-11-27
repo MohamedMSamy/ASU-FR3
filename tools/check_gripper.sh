@@ -15,15 +15,16 @@ STACK_LOG=/tmp/check_gripper_stack.log
 cleanup() { rm -f "$SCENE" "$ROBOT"; ./fr3 down mujoco >/dev/null 2>&1; }
 trap cleanup EXIT
 
-# the v3 scene plus a table (top at z = 0.30) and a free peg standing on it at (0.45, 0)
+# the v3 scene (GRIP_BASE=v5 for another model with fingers) plus a table (top at z = 0.30) and a free peg standing on it at (0.45, 0)
 # (the robot is included first, so the peg's 7 qpos come last: the keyframe gets them appended)
-python3 - "$SCENE" "$ROBOT" <<'P'
+python3 - "$SCENE" "$ROBOT" "${GRIP_BASE:-v3}" <<'P'
 import re, sys
-r = open("models/fr3_fric_gravcomp_v3.xml").read()
+v = sys.argv[3]
+r = open(f"models/fr3_fric_gravcomp_{v}.xml").read()
 r, n = re.subn(r'(<key name="home" qpos="[^"]*)"', r'\1  0.45 0 0.33 1 0 0 0"', r, 1)
 assert n == 1
 open(sys.argv[2], "w").write(r)
-s = open("models/scene_fric_gravcomp_v3.xml").read().replace("fr3_fric_gravcomp_v3.xml", "fr3_fric_gravcomp_griptest.xml")
+s = open(f"models/scene_fric_gravcomp_{v}.xml").read().replace(f"fr3_fric_gravcomp_{v}.xml", "fr3_fric_gravcomp_griptest.xml")
 assert s.count("<worldbody>") == 1
 s = s.replace("<worldbody>", '<worldbody>\n    <geom name="griptable" type="box" pos="0.45 0 0.29" size="0.05 0.05 0.01" rgba="0.6 0.4 0.2 1"/>'
               '\n    <body name="peg" pos="0.45 0 0.33"><freejoint name="peg_free"/><inertial pos="0 0 0" mass="0.05" diaginertia="2e-5 2e-5 2e-6"/>'

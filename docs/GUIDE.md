@@ -66,7 +66,7 @@ Only one stack of each mode runs at a time. The running stack has its own ROS do
 
 `--no-switch` exists only on the scripts that switch to the Cartesian controller by themselves (01, 02, 03, 04, 09, 10). Scripts 00, 06, 11, 12, 14 and 16 take none of these (they do not move the arm, or they are offline).
 
-Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The scripts refuse any target outside the workspace in `config/lab_config.py` (`WORKSPACE`, the same in sim and real: radius 0.28 to 0.747 m around the base axis, azimuth −73.9 to +67.6°, z 0.033 to 0.771 m, at most 0.802 m from the shoulder). **Every target of every tool also goes through the safety gate** (`tools/safety_gate.py`, started with the stack): it moves targets into the workspace, ramps steps (0.30 m/s), keeps the target within 5 cm of the hand, and TRIPS (holds, stiffness to 300/15) on a joint near its speed limit, the hand outside the workspace, a stiffness above the ceiling or a second publisher. `./fr3 gate [mode] status` shows it, `./fr3 gate [mode] reset` clears a trip.
+Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The scripts refuse any target outside the workspace in `config/lab_config.py` (`WORKSPACE`, the same in sim and real: radius 0.28 to 0.747 m around the base axis, azimuth −73.9 to +67.6°, z 0.033 to 0.771 m, at most 0.802 m from the shoulder). **Every target of every tool also goes through the safety gate** (`tools/safety_gate.py`, started with the stack): it moves targets into the workspace, ramps steps (0.30 m/s), keeps the target within 5 cm of the hand, and TRIPS (holds, stiffness to 300/15) on a joint near its speed limit, the hand outside the workspace, a stiffness above the ceiling or a second publisher. It also guards the joint trajectory controller (`08`, `ros2 action` goals): a goal that leaves the joint ranges or moves a joint too fast is cancelled and the gate trips. While only the trajectory controller runs, it keeps the impedance controllers' targets at the measured arm, so switching one on never pulls toward an old target. Anything other than the gate publishing on `/target_pose_safe` or `/target_joint_safe` trips it. `./fr3 gate [mode] status` shows it, `./fr3 gate [mode] reset` clears a trip, and `./fr3 monitor` has a SAFETY GATE section.
 
 Overview:
 
@@ -656,15 +656,16 @@ Which gravity set-up each mode uses is chosen for you: the sim holds the arm up 
 
 Not set in the files, so the controller's built-in values apply (from reading the CRISP source): the Cartesian stiffness is clamped at 900 N/m and 60 N m/rad whatever you set, damping is 2 times the square root of the stiffness, `filter.target_pose` is 0.1, and the target error is clipped at 0.1 m and 0.5 rad.
 
-**The MuJoCo models** (`models/`; each scene file includes one model file). Three are kept:
+**The MuJoCo models** (`models/`; each scene file includes one model file). Four are kept:
 
 | Model | Scene | What it is | Used for |
 |---|---|---|---|
 | **v4** | `scene_fric_gravcomp_v4.xml` | the most realistic arm: friction from the 11-26 ramps, the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (it makes the sim show the real wrist chatter at `k_rot` 60). Hand welded open, no fingers | **the sim default** |
-| v3 | `scene_fric_gravcomp_v3.xml` | the fingers and pads, a working gripper (`./fr3 gripper mujoco`), physics every 1 ms; the arm as v4 but without the torque reading and the delay | grasping: `FR3_SCENE=scene_fric_gravcomp_v3.xml ./fr3 up mujoco` |
+| v5 | `scene_fric_gravcomp_v5.xml` | v3 plus v4's torque reading and a 2 ms delay (2 steps of 1 ms). Same as v4 on the 5-min VR session and all gripper checks, but it does not show the real wrist chatter at `k_rot` 60 (v4 does), so it is not the default yet | grasping with the newest arm: `FR3_SCENE=scene_fric_gravcomp_v5.xml` |
+| v3 | `scene_fric_gravcomp_v3.xml` | the fingers and pads, a working gripper (`./fr3 gripper mujoco`), physics every 1 ms; the arm as v4 but without the torque reading and the delay | the play scene (`tools/sim_scene.py`), `check_gripper.sh` (`GRIP_BASE=v5` for v5) |
 | v1 | `scene_fric_gravcomp_v1.xml`, `scene_fric_gravity_v1.xml`, `scene_fric_v1.xml` | the first friction-tuned arm (one friction level, 2.3 x the real sliding friction) | the Isaac stand-in (`scene_fric_gravity_v1.xml`), old comparisons |
 
-`scene_play.xml` is written by `tools/sim_scene.py` (a table and objects, on the v3 arm). Old experiment models are in `archive/models_old/`. v4 and v3 will become one model (v5) once v4's two additions pass the finger checks on v3's 1 ms step.
+`scene_play.xml` is written by `tools/sim_scene.py` (a table and objects, on the v3 arm). Old experiment models are in `archive/models_old/`. v5 replaces v4 as the default once it shows the wrist chatter too (open: on the 1 ms step it does not; the lab day's sweeps measure the real delay).
 
 v4's joint values (v1 in brackets where different):
 
