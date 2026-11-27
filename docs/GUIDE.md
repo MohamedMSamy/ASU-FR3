@@ -35,7 +35,7 @@ Notation: `[mode]` is optional and is one of `sim` (the simulated arm in MuJoCo,
 | `./fr3 run [mode] <number or name> [arguments]`                        | runs a script from `scripts/` (or `tools/`) inside the running stack: section 3. `./fr3 run 01` runs `01_hold_test.py` in the sim. `./fr3 run real 01` runs it on the real arm (asks for confirmation unless you add `--yes`) |
 | `./fr3 run fake <number or name> [arguments]`                          | rehearsal: runs the script against a fake robot, no stack, no ROS. Good for `--help` and `--dry-run`                                                                                                                          |
 | `./fr3 monitor [mode] [--once]`                                        | live dashboard in a second terminal: forces, joint torques, errors, who publishes the targets. `--once` prints one frame as text and exits                                                                                    |
-| `./fr3 setk [mode] <k_pos> <k_rot>`                                    | changes the Cartesian stiffness live, for example `./fr3 setk 300 15` (k_pos in N/m, k_rot in N m/rad). Refuses more than 3000 and 300. Lost when the stack restarts                                                          |
+| `./fr3 setk [mode] <k_pos> <k_rot>`                                    | changes the Cartesian stiffness live, for example `./fr3 setk 300 15` (k_pos in N/m, k_rot in N m/rad). Refuses more than the ceiling in `config/lab_config.py` (900 and 60; VR 30). Lost when the stack restarts                                                          |
 | `./fr3 gripper [mode] [open\|close\|toggle\|move W\|status] [options]` | Franka Hand. No argument = toggle. The default mode is **real**. Options: section 3, script 16                                                                                                                                |
 | `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]` | Quest 2 teleop, section 4                                                                                                                                                                                                     |
 | `./fr3 scale [mode] --pos S --rot S`                                   | changes the VR scales while `./fr3 vr` runs                                                                                                                                                                                   |
@@ -66,7 +66,7 @@ Only one stack of each mode runs at a time. The running stack has its own ROS do
 
 `--no-switch` exists only on the scripts that switch to the Cartesian controller by themselves (01, 02, 03, 04, 09, 10). Scripts 00, 06, 11, 12, 14 and 16 take none of these (they do not move the arm, or they are offline).
 
-Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The scripts refuse any target outside the safety box defined in `config/lab_config.py` (sim: x 0.20 to 0.65, y −0.40 to 0.40, z 0.25 to 0.75; real: x 0.30 to 0.54, y −0.38 to 0.38, z 0.10 to 0.55).
+Units everywhere: metres, radians for joints, degrees where the argument name says so, positions in the robot's base frame (x forward, y left, z up). The scripts refuse any target outside the workspace in `config/lab_config.py` (`WORKSPACE`, the same in sim and real: radius 0.28 to 0.747 m around the base axis, azimuth −73.9 to +67.6°, z 0.033 to 0.771 m, at most 0.802 m from the shoulder). **Every target of every tool also goes through the safety gate** (`tools/safety_gate.py`, started with the stack): it moves targets into the workspace, ramps steps (0.30 m/s), keeps the target within 5 cm of the hand, and TRIPS (holds, stiffness to 300/15) on a joint near its speed limit, the hand outside the workspace, a stiffness above the ceiling or a second publisher. `./fr3 gate [mode] status` shows it, `./fr3 gate [mode] reset` clears a trip.
 
 Overview:
 
@@ -133,7 +133,7 @@ Commands:
 
 ### 02: Waypoints from a file (`02_waypoints.py`)
 
-Visits the points of a CSV file one after the other, hand pointing down. Every point is checked against the safety box before anything moves. One point per line: `x, y, z, [yaw_deg], [settle_seconds]` (`#` starts a comment). A relative file name is looked up in `data/` first, then in `examples/`.
+Visits the points of a CSV file one after the other, hand pointing down. Every point is checked against the workspace before anything moves. One point per line: `x, y, z, [yaw_deg], [settle_seconds]` (`#` starts a comment). A relative file name is looked up in `data/` first, then in `examples/`.
 
 Commands:
 
@@ -317,7 +317,7 @@ Commands:
 
 ### 09: Drag the hand in RViz (`09_rviz_goal.py`)
 
-A marker in RViz: drag it and the hand follows (arrows = x/y/z, square = horizontal plane, ring = turn about the vertical; right-click for tilt). The goal is clamped to the safety box and the target moves only at the speed limits. Needs `./fr3 up sim --rviz`. Do not run another script at the same time: the controller ignores a target with two publishers.
+A marker in RViz: drag it and the hand follows (arrows = x/y/z, square = horizontal plane, ring = turn about the vertical; right-click for tilt). The goal is clamped to the workspace and the target moves only at the speed limits. Needs `./fr3 up sim --rviz`. Do not run another script at the same time: two publishers on `/target_pose` trip the safety gate (reset with `./fr3 gate reset`).
 
 Commands:
 
@@ -589,7 +589,7 @@ Commands:
 
 **Live monitor** `./fr3 monitor [mode] [--once]`: a terminal dashboard (Cartesian forces and moments, joint torques, position and angle error, the stiffness in use, and which node is publishing the targets). Run it in a second terminal.
 
-**VR teleop** (Quest 2): `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]`. The headset app comes from the official store; this only starts the receiving side inside the stack. **By default every target is clamped to the safety box of the mode** (`config/lab_config.py`, sim and real alike), so the hand cannot be led out of it. The start line prints `handler=vr_teleop_clamped.py` and that the target is clamped.
+**VR teleop** (Quest 2): `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]`. The headset app comes from the official store; this only starts the receiving side inside the stack. **By default every target is clamped to the workspace** (`config/lab_config.py`, sim and real alike; the safety gate clamps it again). Keep `k_rot` at 30 or less under VR: the gate trips above, so the hand cannot be led out of it. The start line prints `handler=vr_teleop_clamped.py` and that the target is clamped.
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -597,7 +597,7 @@ Commands:
 | `--rot S` | 0.2 (or `$ROT`) | rotation scale (0 keeps the orientation fixed) |
 | `--ip IP` | first address of `hostname -I` (or `$VR_IP`) | the computer's address that the headset connects to. On a machine with the robot cable plugged in, pass the Wi-Fi address |
 | `--port P` | 10000 | TCP port of the endpoint |
-| `--unclamped` | off | use the plain handler (`vr_teleop.py`) that does **not** limit the target to the safety box. It prints a warning at start, and a second one on the real arm. Only for tests where you need to leave the box on purpose |
+| `--unclamped` | off | use the plain handler (`vr_teleop.py`) that does **not** limit the target to the workspace (the safety gate still clamps it). It prints a warning at start, and a second one on the real arm. Only for tests of the clamp itself |
 
 Switch to the Cartesian controller first, with a target at the current pose so nothing jumps: `./fr3 run <mode> 15 --activate` (for example `./fr3 run real 15 --activate`). While it runs, `./fr3 scale --pos 0.5 --rot 0.3` changes the scales (positions up to the limits printed by the tool). `VR_TELEOP=<file in tools/> ./fr3 vr` picks any other handler.
 
@@ -638,7 +638,7 @@ Which gravity set-up each mode uses is chosen for you: the sim holds the arm up 
 
 | Mode | Scene (`models/`) | Controllers file (`config/`) | Who holds the arm against gravity | `enable_overrun` |
 |---|---|---|---|---|
-| `sim` | `scene_fric_gravcomp_v1.xml` | `controllers.yaml` | the simulator (gravity on, `gravcomp` on every body) | true |
+| `sim` | `scene_fric_gravcomp_v4.xml` | `controllers.yaml` | the simulator (gravity on, `gravcomp` on every body) | true |
 | `isaac` | `scene_fric_gravity_v1.xml` (only for the `--standin`) | `controllers_gravity.yaml` | the controllers (`use_gravity_compensation: true`) | true |
 | `real` | none (the real arm loads no scene) | `controllers_real.yaml` | libfranka, in the robot | false |
 
@@ -656,27 +656,38 @@ Which gravity set-up each mode uses is chosen for you: the sim holds the arm up 
 
 Not set in the files, so the controller's built-in values apply (from reading the CRISP source): the Cartesian stiffness is clamped at 900 N/m and 60 N m/rad whatever you set, damping is 2 times the square root of the stiffness, `filter.target_pose` is 0.1, and the target error is clipped at 0.1 m and 0.5 rad.
 
-**The MuJoCo model** (`fr3_fric_v1.xml`, also inside the gravcomp one): the arm with the Franka Hand welded open.
+**The MuJoCo models** (`models/`; each scene file includes one model file). Three are kept:
+
+| Model | Scene | What it is | Used for |
+|---|---|---|---|
+| **v4** | `scene_fric_gravcomp_v4.xml` | the most realistic arm: friction from the 11-26 ramps, the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (it makes the sim show the real wrist chatter at `k_rot` 60). Hand welded open, no fingers | **the sim default** |
+| v3 | `scene_fric_gravcomp_v3.xml` | the fingers and pads, a working gripper (`./fr3 gripper mujoco`), physics every 1 ms; the arm as v4 but without the torque reading and the delay | grasping: `FR3_SCENE=scene_fric_gravcomp_v3.xml ./fr3 up mujoco` |
+| v1 | `scene_fric_gravcomp_v1.xml`, `scene_fric_gravity_v1.xml`, `scene_fric_v1.xml` | the first friction-tuned arm (one friction level, 2.3 x the real sliding friction) | the Isaac stand-in (`scene_fric_gravity_v1.xml`), old comparisons |
+
+`scene_play.xml` is written by `tools/sim_scene.py` (a table and objects, on the v3 arm). Old experiment models are in `archive/models_old/`. v4 and v3 will become one model (v5) once v4's two additions pass the finger checks on v3's 1 ms step.
+
+v4's joint values (v1 in brackets where different):
 
 | Joint | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
-| `frictionloss` [N m] | 0.83 | 0.61 | 1.58 | 0.91 | 0.77 | 0.54 | 0.43 |
-| `armature` [kg m²] | 0.45 | 0.45 | 0.35 | 0.35 | 0.06 | 0.06 | 0.06 |
+| `frictionloss` [N m] | 0.61 (0.83) | 0.61 | 1.58 | 0.50 (0.91) | 0.77 | 0.54 | 0.43 |
+| `damping` [N m s/rad] | 4.7 (0.003) | 0.003 | 0.003 | 5.0 (0.003) | 0.003 | 0.003 | 0.003 |
+| `armature` [kg m²] | 0.22 (0.45) | 0.45 | 0.35 | 0.24 (0.35) | 0.06 | 0.06 | 0.06 |
 | torque limit [N m] | 87 | 87 | 87 | 87 | 12 | 12 | 12 |
 
-Joint `damping` 0.003 on all joints. The solver setting `noslip_iterations="5"` is what keeps the arm from creeping under friction, and the integrator is `implicitfast`. Gravity is -9.81 m/s² in both scenes; the gravcomp scene adds `gravcomp="1"` on every body and `actuatorgravcomp="true"` on the joints. The home pose (`READY_Q`) is 0, -45°, 0, -135°, 0, 90°, 45°; the test position `READY_POS` is `0.40 0 0.45` m. The friction numbers are tuned so the simulated arm holds and moves like the measured real arm; they are about 2.3 times the real arm's measured sliding friction, because the simulator's friction is a soft constraint. Do not copy them to another simulator as if they were measured values.
+Two switches at the end of the model file, read by the simulator: `link_side_torque` (1 = report the torque after the gearbox: motor torque minus friction, damping and rotor inertia) and `command_delay_steps` (1 = each torque command acts one physics step late; v4 steps every 2 ms, so 2 ms). The solver setting `noslip_iterations="5"` keeps the arm from creeping under friction; the integrator is `implicitfast`. The gravcomp scenes add `gravcomp="1"` on every body and `actuatorgravcomp="true"` on the joints. The home pose (`READY_Q`) is 0, -45°, 0, -135°, 0, 90°, 45°; the test position `READY_POS` is `0.40 0 0.45` m. The friction numbers are tuned for MuJoCo's soft friction constraint; do not copy them to another simulator as measured values.
 
-**Safety limits per mode** (`config/lab_config.py`, `LIMITS`; the scripts refuse a target outside the box or a speed above the cap):
+**Safety limits** (`config/lab_config.py`; the scripts refuse a target outside the workspace or a speed above the cap). Since 2026-11-27 `sim` and `real` are the same, so a test written in the sim runs unchanged on the arm:
 
-| Limit | `sim` | `real` | `heat` (only `19_heat_cycle.py`) |
+| Limit | `sim` and `real` | `heat` (only `19_heat_cycle.py`) |
 |---|---|---|
-| box, lowest corner x, y, z [m] | 0.20, -0.40, 0.25 | 0.30, -0.38, 0.10 | 0.30, -0.38, 0.10 |
-| box, highest corner x, y, z [m] | 0.65, 0.40, 0.75 | 0.54, 0.38, 0.55 | 0.54, 0.38, 0.55 |
-| default target speed `lin_speed` | 0.10 m/s | 0.05 m/s | 0.25 m/s |
-| default rotation speed `ang_speed` | 0.50 rad/s | 0.25 rad/s | 0.45 rad/s |
-| speed cap `max_lin_speed` | 0.30 m/s | 0.10 m/s | 0.30 m/s |
-| acceleration cap `max_accel` (scripts refuse a path that needs more) | 1.0 m/s² | 0.4 m/s² | 0.8 m/s² |
-| corner velocity jump `max_corner_jump` | 0.15 m/s | 0.05 m/s | 0.30 m/s (the heat script stops at every waypoint) |
+| workspace (`WORKSPACE`) | radius 0.28 to 0.747 m around the base axis, azimuth -73.9 to +67.6°, z 0.033 to 0.771 m, at most 0.802 m from the shoulder (0, 0, 0.333) | the same |
+| default target speed `lin_speed` | 0.05 m/s | 0.25 m/s |
+| default rotation speed `ang_speed` | 0.25 rad/s | 0.45 rad/s |
+| speed cap `max_lin_speed` | 0.10 m/s | 0.30 m/s |
+| acceleration cap `max_accel` (scripts refuse a path that needs more) | 0.4 m/s² | 0.8 m/s² |
+| corner velocity jump `max_corner_jump` | 0.05 m/s | 0.30 m/s (the heat script stops at every waypoint) |
+| stiffness ceiling (`STIFFNESS_CEILING`; `setk` refuses above, the gate trips above) | 900 / 60 for scripts, 900 / 30 under VR | the same |
 
 The `heat` column is a third profile that a script chooses by calling `lab_config.use_profile("heat")`; only script 19 does. The `real` column is not changed by it. **Guards of script 19** (`HEAT_GUARD` in the same file; all numbers are placeholders to be checked against Desk before the first real run): joint speed limits 2.62 rad/s (joints 1 to 4), 5.26 (5 and 7), 4.18 (6) with 70 % used; the joint ranges of the model with a 0.10 rad margin; at most 80 mm between the hand and the streamed target.
 
@@ -705,13 +716,13 @@ The `heat` column is a third profile that a script chooses by calling `lab_confi
 | headset pose older than this drops the clutch (`stale_after`) | 0.3 s |
 | target rate | 50 Hz |
 | target may lead the real hand pose by (`max_lead`, `max_rot_lead`) | 0.03 m and 0.10 rad (set by the launcher; the handler's own defaults are 0.15 m and 0.5 rad) |
-| largest tilt of the hand from straight down (`max_tilt_deg`) | 20°; the clamped handler shrinks it to 8° within 0.05 m of the box faces (`edge_tilt_deg`, `edge_margin`) |
+| largest tilt of the hand from straight down (`max_tilt_deg`) | 20°; the clamped handler shrinks it to 8° within 0.05 m of the workspace edges (`edge_tilt_deg`, `edge_margin`) |
 | home button | the upper button (B or Y), goes to `READY_POS` at the mode's default speeds |
 | Franka Hand: toggle with the right index trigger (`press_index`) above | 0.7, at most one press per 0.6 s; grasp width 0.0 m, force 20 N, speed 0.05 m/s, tolerance 0.01 / 0.08 m; open to 0.08 m at 0.1 m/s. Start with `GRIPPER=0` to skip the hand handler |
 | endpoint port | 10000 |
 | `./fr3 scale` limits | at most 1.0 for the position scale and for the rotation scale |
 
-**Command defaults.** Most commands take an optional mode first and default to `sim` (`down`, `logs`, `shell`, `run`, `monitor`, `setk`, `rec`, `scale`, `vr`, `ros2`, `exec`, `ctl`); `up` needs a mode, and `gripper` defaults to **real**. `./fr3 ctl` with no verb lists the controllers (`CTL_TIMEOUT` 10 s for `ros2` calls). `./fr3 rec` needs a name and the seconds. `./fr3 cmp` compares all rows unless you give `--tag`; `./fr3 cmp-all` uses the gains tag `k300_15` (`GAINS=...` to change it). `./fr3 setk` refuses more than 3000 N/m or 300 N m/rad. `./fr3 urdf` writes to `data/urdf/`.
+**Command defaults.** Most commands take an optional mode first and default to `sim` (`down`, `logs`, `shell`, `run`, `monitor`, `setk`, `rec`, `scale`, `vr`, `ros2`, `exec`, `ctl`); `up` needs a mode, and `gripper` defaults to **real**. `./fr3 ctl` with no verb lists the controllers (`CTL_TIMEOUT` 10 s for `ros2` calls). `./fr3 rec` needs a name and the seconds. `./fr3 cmp` compares all rows unless you give `--tag`; `./fr3 cmp-all` uses the gains tag `k300_15` (`GAINS=...` to change it). `./fr3 setk` refuses more than the ceiling of `lab_config.py` (900 N/m, 60 N m/rad). `./fr3 urdf` writes to `data/urdf/`.
 
 **Environment variables the tools read** (besides the ones in section 5):
 
@@ -734,12 +745,12 @@ Which folders your edits reach without a rebuild: `config/`, `models/`, `scripts
 | You want to change | How | When it takes effect |
 |---|---|---|
 | a script's arguments (speed, position, duration, joint, ...) | add the flag: `./fr3 run 01 --pos 0.45 0.2 0.45 --duration 10`. `./fr3 run fake 01 --help` prints every flag of script 01 without a stack | that run |
-| the default speeds, the home pose, the logging rate, the safety box | edit `config/lab_config.py` (`LIMITS` for the speeds, caps and the box, `READY_POS`, `READY_Q`, `LOG_HZ`, ...) | the next script run |
+| the default speeds, the home pose, the logging rate | edit `config/lab_config.py` (`LIMITS` for the speeds and caps, `READY_POS`, `READY_Q`, `LOG_HZ`, ...) | the next script run |
 | the Cartesian stiffness, live | `./fr3 setk [mode] 300 15` (k_pos in N/m, k_rot in N m/rad) | at once; lost when the stack restarts |
 | any other controller parameter, live | `./fr3 ros2 [mode] param set /cartesian_impedance_controller <name> <value>`, for example `task.k_pos_x 300.0`, `use_friction false`, `filter.target_pose 0.5`. Numbers with a decimal point (`300.0`, not `300`). List them with `./fr3 ros2 [mode] param list /cartesian_impedance_controller`, read one with `param get`. The joint controller is `/joint_impedance_controller` (for example `nullspace.stiffness 5.0`) | at once; lost when the stack restarts |
 | a controller parameter for good | edit the file of the mode in `config/` (`controllers.yaml` for sim, `controllers_gravity.yaml` for isaac, `controllers_real.yaml` for real), then `./fr3 down` and `./fr3 up <mode>`. Another file for one start: `CONTROLLERS_FILE=name.yaml ./fr3 up sim` | the next start |
-| the simulated arm (friction, armature, mass) | edit the model in `models/` (`fr3_fric_gravcomp_v1.xml` for sim), then restart. Another scene for one start: `FR3_SCENE=name.xml ./fr3 up sim`. The launch refuses a scene and controllers file that would compensate gravity twice or not at all | the next start |
-| the real safety box | record the corner points by hand: `./fr3 run real 07 --out box_points.csv` (move the hand, Enter to record each corner, `q` to finish), then `python3 tools/box_from_points.py data/box_points.csv --margin 0.02 --z-low-margin 0.005` prints two lines; paste them into `LIMITS["real"]` in `config/lab_config.py` | the next script run |
+| the simulated arm (friction, armature, mass) | edit a model in `models/` (`fr3_fric_gravcomp_v4.xml` for sim; a change worth keeping goes into a new file, `v5`), then restart. Another scene for one start: `FR3_SCENE=name.xml ./fr3 up sim`. The launch refuses a scene and controllers file that would compensate gravity twice or not at all | the next start |
+| the workspace (sim and real) | edit `WORKSPACE` in `config/lab_config.py` (radius, azimuth, z, reach; the comment above it says where each number came from). New corner points: `./fr3 run real 07 --out box_points.csv` | the next script run; the gate at the next stack start |
 | ports, domain, image name, RViz profile, robot address | a line in `.env` (copy `.env.example`), see section 5 | the next start |
 | the VR scales | `./fr3 scale [mode] --pos 0.5 --rot 0.3` while it runs, or `--pos` and `--rot` when starting it | at once |
 
