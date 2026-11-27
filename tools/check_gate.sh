@@ -10,6 +10,8 @@
 #  12 Cartesian controller switched on after a trajectory move with NO new target -> the arm stays (moves < 3 mm), no pull back
 #  13 trajectory goal beyond a joint's range (j7 to 3.0 rad) -> TRIPPED on the reference, goal cancelled, j7 stops 2.80..2.95
 #  14 fast trajectory goal (j1 at 0.4 rad/s; speed fraction tightened live to 0.1 = 0.26 rad/s) -> TRIPPED, goal cancelled, j1 stops short
+#  15 trajectory goal that swings the hand out of the workspace (j1 to 1.5 rad: azimuth 86 deg > 67.6) -> TRIPPED on the reference TCP,
+#     goal cancelled, j1 stops near the edge (1.10..1.26 rad); and the gate's forward kinematics matches the measured TCP (< 2 mm)
 # Needs nothing running; starts and stops the sim (FR3_SCENE, default v4). About 4 minutes.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 S=${FR3_SCENE:-scene_fric_gravcomp_v4.xml}
@@ -122,6 +124,17 @@ sleep 2; q=$(jq); st=$(field "d['state'], d['reason'][:110]"); c1=$(field "d['co
 res $(echo "$st" | grep -q "TRIPPED" && [ "$c1" -gt "$c0" ] && python3 -c "print(1 if float('$q'.split()[0]) < 0.35 else 0)" | grep -q 1 && echo 1) "fast goal TRIPPED, cancelled, j1 short of 0.4"
 R param set /safety_gate joint_speed_fraction 0.7 >/dev/null; ./fr3 setk sim 300 15 >/dev/null; ./fr3 gate sim reset | tail -1
 ./fr3 run sim 08 --yes >/dev/null 2>&1; ./fr3 run sim 15 --xyz 0.40 0 0.45 --down --activate --yes >/dev/null 2>&1   # test 10 needs the Cartesian controller
+
+echo "15 trajectory out of the workspace (j1 to 1.5 rad)"
+./fr3 run sim 08 --yes >/dev/null 2>&1; sleep 1
+grep -E "\[gate\].*fk_check" /tmp/check_gate.log | sed 's/.*\[gate\]/  [gate]/' | cut -c1-120 | tail -1
+fk=$(grep -E "\[gate\].*fk_check" /tmp/check_gate.log | grep -oE "[0-9]+[.][0-9]+ mm" | tail -1 | cut -d' ' -f1)
+c0=$(field "d['counts']['traj_cancel']")
+r=$(traj "1.5, -0.7853, 0.0, -2.3561, 0.0, 1.5708, 0.7853" 8 15); echo "  goal: $r"
+sleep 2; q=$(jq); st=$(field "d['state'], d['reason'][:120]"); c1=$(field "d['counts']['traj_cancel']"); echo "  $st"; echo "  joints $q; cancels $c0 -> $c1"
+res $(echo "$st" | grep -q "TRIPPED.*reference TCP" && [ "$c1" -gt "$c0" ] && python3 -c "print(1 if 1.10 <= float('$q'.split()[0]) <= 1.26 and float('${fk:-99}') < 2.0 else 0)" | grep -q 1 && echo 1) "stopped at the workspace edge (j1 1.10..1.26), goal cancelled, FK within 2 mm"
+./fr3 setk sim 300 15 >/dev/null; ./fr3 gate sim reset | tail -1
+./fr3 run sim 08 --yes >/dev/null 2>&1; ./fr3 run sim 15 --xyz 0.40 0 0.45 --down --activate --yes >/dev/null 2>&1
 
 echo "10 gate killed"
 p0=$(pose); ./fr3 exec sim pkill -f safety_gate.py; sleep 1

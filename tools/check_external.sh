@@ -14,10 +14,10 @@ STACK_LOG=/tmp/check_external_stack.log
 cleanup() { rm -f "$SCENE"; ./fr3 down mujoco >/dev/null 2>&1; }
 trap cleanup EXIT
 
-# the v1 scene plus a fixed table: top surface at z = 0.40 m under (0.40, 0, z)
+# the v4 scene (the sim default) plus a fixed table: top surface at z = 0.40 m under (0.40, 0, z)
 python3 - "$SCENE" <<'E'
 import sys
-s = open("models/scene_fric_gravcomp_v1.xml").read()
+s = open("models/scene_fric_gravcomp_v4.xml").read()
 assert s.count("<worldbody>") == 1
 s = s.replace("<worldbody>", '<worldbody>\n    <geom name="pushtable" type="box" pos="0.40 0 0.38" size="0.08 0.08 0.02" rgba="0.6 0.4 0.2 1"/>', 1)
 open(sys.argv[1], "w").write(s)

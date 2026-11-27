@@ -16,6 +16,7 @@ Column ORDER of the CSV (the order the digital twin team asked for):
   des_roll,des_pitch,des_yaw   the same for the target orientation
   e_roll,e_pitch,e_yaw   orientation error [deg]: rotation vector of R_des * R_tcp^-1 about the base axes, per axis (same convention as err_rx/ry/rz in the --log files)
   then everything else, unchanged: stamp, tau_cmdN, cmd_limitedN, cycles_/missed_*, rec_*, quat_x..w, tgt_quat_x..w, vr_* (if a headset sent data),
+  safe_pos/quat_* (the target after the safety gate), gate_state/trips/clips/lead_mm (scripts/lab_columns.py),
   cartesian_impedance_controller.* (if enabled), and in --mean mode the summary columns.
   (pos_x..z and tgt_pos_x..z of the old layout are the x,y,z and des_x,des_y,des_z columns now.) NaN until the first /current_pose or /target_pose arrives.
 
@@ -91,7 +92,7 @@ if period < 0 or (use_mean and period <= 0):
 
 rclpy.init()
 node = rclpy.create_node("lab_rec_introspection")
-pose = PoseTap(node)      # TCP, target and VR hand pose, sampled and held at every row
+pose = PoseTap(node)      # TCP, target, VR hand pose, the gate's output target and state, sampled and held at every row
 names = {}                # names_version -> controller-manager column names
 pending = []              # rows that arrived before their names did
 st = dict(file=None, writer=None, ver=None, ncols=0, n=0, t_first=None, last=None, skipped=0, last_pv=None,

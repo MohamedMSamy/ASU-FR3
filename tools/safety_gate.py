@@ -19,8 +19,9 @@ Phase 2 (2026-11-27):
     the MEASURED pose and joints on the *_safe topics (10 Hz), so a controller switched on later starts from where the arm is, not from
     an old target (EDGE_CASES 3.20 / 10.3). Tool targets are not forwarded meanwhile (no controller would follow them).
   * trajectory guard: while the joint trajectory controller is active the gate reads its reference (controller_state) and, on a
-    reference outside the joint ranges minus joint_margin or faster than joint_speed_fraction of the joint limit, TRIPS and cancels every
-    trajectory goal (the controller then holds where it is). Any other trip while it is active cancels the goals too.
+    reference outside the joint ranges minus joint_margin, faster than joint_speed_fraction of the joint limit, or with its TCP (forward
+    kinematics of the reference, pinocchio on /robot_description) outside the WORKSPACE, TRIPS and cancels every trajectory goal (the
+    controller then holds where it is, at the edge). Any other trip while it is active cancels the goals too.
   * a publisher other than the gate on /target_pose_safe or /target_joint_safe TRIPS (it would bypass every check).
 
 If the gate dies, the controllers receive nothing new and hold the last target. Status: /safety_gate/status (JSON string, 10 Hz);
@@ -48,7 +49,7 @@ from control_msgs.msg import JointTrajectoryControllerState  # noqa: E402
 from controller_manager_msgs.srv import ListControllers  # noqa: E402
 from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
 from rclpy.node import Node  # noqa: E402
-from rclpy.qos import QoSProfile, qos_profile_sensor_data  # noqa: E402
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data  # noqa: E402
 from scipy.spatial.transform import Rotation, Slerp  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
@@ -119,6 +120,9 @@ class Gate(Node):
         self.create_subscription(PoseStamped, "current_pose", self.on_pose, qos_profile_sensor_data)
         self.create_subscription(JointState, C.JOINT_STATE_TOPIC, self.on_joints, qos_profile_sensor_data)
         self.create_subscription(JointTrajectoryControllerState, f"/{JTC}/controller_state", self.on_jtc, qos_profile_sensor_data)
+        self.fk = None              # (pinocchio model, data, TCP frame id, q index per arm joint) once /robot_description arrived
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(String, "/robot_description", self.on_description, latched)
         self.cancel_cli = self.create_client(CancelGoal, f"/{JTC}/follow_joint_trajectory/_action/cancel_goal")
         self.create_service(Trigger, "safety_gate/reset", self.on_reset)
         for k in TUNABLE:
@@ -230,6 +234,26 @@ class Gate(Node):
             self.trip(f"joint {j + 1} at {self.dq[j]:+.2f} rad/s, above {G['joint_speed_fraction']:.0%} of its limit {VMAX[j]:.2f} "
                       "(the controller is going unstable)")
 
+    def on_description(self, m):
+        try:
+            import pinocchio as pin
+            model = pin.buildModelFromXML(m.data)
+            fid = model.getFrameId(C.TARGET_FRAME)
+            if fid >= model.nframes:
+                raise ValueError("no fr3_hand_tcp frame")
+            idx = [model.joints[model.getJointId(n)].idx_q for n in JN]
+            self.fk = (pin, model, model.createData(), fid, idx)
+            self.event("fk", f"forward kinematics ready ({model.nq} joints): trajectory references are checked against the workspace", force=True)
+        except Exception as exc:  # noqa: BLE001
+            self.event("fk", f"no forward kinematics ({exc}): trajectory references are checked for ranges and speeds only", force=True, level="warn")
+
+    def ref_tcp(self, q):
+        pin, model, data, fid, idx = self.fk
+        full = pin.neutral(model)
+        full[idx] = q
+        pin.framesForwardKinematics(model, data, full)
+        return np.array(data.oMf[fid].translation)
+
     def on_jtc(self, m):
         if self.active is None or JTC not in self.active or self.state == "TRIPPED":
             return
@@ -242,6 +266,11 @@ class Gate(Node):
         if np.any(out):
             j = int(np.argmax(out))
             bad.append(f"joint {j + 1} reference {q[j]:+.3f} rad outside {LO[j]:+.3f}..{HI[j]:+.3f} (range minus {G['joint_margin']})")
+        if self.fk is not None:
+            p = self.ref_tcp(q)
+            d = float(np.linalg.norm(p - C.clamp_to_workspace(p)))
+            if d > 0.005:   # 5 mm of slack: a trajectory that starts at the edge (an arm resting 1 mm outside) must still be able to leave it
+                bad.append(f"reference TCP {np.round(p, 3).tolist()} {d * 1000:.0f} mm outside the workspace ({C.workspace_violation(p)})")
         if len(m.reference.velocities) == len(m.joint_names):
             v = np.abs(np.array([m.reference.velocities[idx[n]] for n in JN])) / VMAX
             if np.any(v > G["joint_speed_fraction"]):
@@ -402,6 +431,10 @@ class Gate(Node):
 
     # ------------------------------------------------------------------ slow watches
     def watch_slow(self):
+        if self.fk is not None and self.q is not None and self.meas is not None and not getattr(self, "fk_checked", False):
+            self.fk_checked = True    # once: the forward kinematics must give the measured TCP (same model, same base frame)
+            d = float(np.linalg.norm(self.ref_tcp(self.q) - self.meas[0])) * 1000
+            self.event("fk_check", f"forward kinematics vs measured TCP: {d:.2f} mm", force=True, level="info" if d < 2.0 else "warn")
         names = []
         for topic in ("target_pose", "target_joint"):
             infos = self.get_publishers_info_by_topic(topic)

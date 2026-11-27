@@ -12,6 +12,10 @@ TCP position x,y,z / des_x,des_y,des_z instead of pos_x.. / tgt_pos_x..: see the
   pos_x..z, quat_x..w, tgt_pos_x..z, tgt_quat_x..w   TCP pose (/current_pose) and the target pose (/target_pose) [m, quaternion]
   vr_pos_x..z, vr_quat_x..w   the raw headset hand pose (q2r_right_hand_pose, before scaling and clutch); vr_clutch = press_middle,
                  vr_trigger = press_index (NaN while no headset is connected)
+  safe_pos_x..z, safe_quat_x..w   the target the controller actually follows (/target_pose_safe, after the safety gate) [m, quaternion]
+  gate_state     safety gate state: 0 PASS, 1 LIMITING, 2 HOLD, 3 TRIPPED (/safety_gate/status, 10 Hz, sample and hold)
+  gate_trips, gate_clips   trips since the stack started; target corrections so far (workspace + speed + lead + joint range + joint lead)
+  gate_lead_mm   distance between the gate's output and the raw target [mm] (0 when nothing is limited)
   anything else  kept under its controller-manager name (the cartesian_impedance_controller.* columns, if enable_introspection is on)
 """
 import re
@@ -77,12 +81,15 @@ class PoseTap:
     """Sample-and-hold of the pose topics, so a row of a 1 kHz recording carries the newest TCP / target / VR values.
 
     `names` picks the groups: "tcp" (pos_*, quat_* from /current_pose), "target" (tgt_pos_*, tgt_quat_* from /target_pose),
-    "vr" (vr_*: the raw headset hand pose and the two buttons). Values not received yet are NaN. snapshot() returns the same tuple
+    "vr" (vr_*: the raw headset hand pose and the two buttons), "safe" (safe_pos_*, safe_quat_* from /target_pose_safe), "gate"
+    (gate_state, gate_trips, gate_clips, gate_lead_mm from /safety_gate/status). Values not received yet are NaN. snapshot() returns the same tuple
     object until a new message arrives, so a long recording shares it between rows (small memory).
     """
     NAN = float("nan")
 
-    def __init__(self, node, names=("tcp", "target", "vr")):
+    GATE_STATES = {"PASS": 0.0, "LIMITING": 1.0, "HOLD": 2.0, "TRIPPED": 3.0}
+
+    def __init__(self, node, names=("tcp", "target", "vr", "safe", "gate")):
         from geometry_msgs.msg import PoseStamped
         from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data, qos_profile_system_default
         self.columns = []
@@ -108,12 +115,31 @@ class PoseTap:
                 node.create_subscription(OVR2ROSInputs, "q2r_right_hand_inputs", self._on_inputs, qos_profile_system_default)
             except Exception:  # noqa: BLE001  (no quest2ros in this environment: the button columns stay NaN)
                 pass
+        if "safe" in names:
+            pose_group("safe_", "/target_pose_safe", best)
+        if "gate" in names:
+            from std_msgs.msg import String
+            self._order.extend(["gate_state", "gate_trips", "gate_clips", "gate_lead_mm"])
+            node.create_subscription(String, "/safety_gate/status", self._on_gate, 10)
         self.columns = list(self._order)
         self._vals = {c: self.NAN for c in self._order}
 
     def _on_pose(self, cols, m):
         p, o = m.pose.position, m.pose.orientation
         self._vals.update(zip(cols, (p.x, p.y, p.z, o.x, o.y, o.z, o.w)))
+        self._cache = None
+
+    def _on_gate(self, m):
+        import json
+        try:
+            g = json.loads(m.data)
+        except ValueError:
+            return
+        c = g.get("counts", {})
+        self._vals["gate_state"] = self.GATE_STATES.get(g.get("state"), self.NAN)
+        self._vals["gate_trips"] = float(c.get("trips", self.NAN))
+        self._vals["gate_clips"] = float(sum(c.get(k, 0) for k in ("clip_workspace", "clip_speed", "clip_lead", "clip_joint_range", "clip_joint_lead")))
+        self._vals["gate_lead_mm"] = float(g.get("out_minus_raw_mm", 0.0))
         self._cache = None
 
     def _on_inputs(self, m):

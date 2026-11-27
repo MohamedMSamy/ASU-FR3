@@ -26,6 +26,9 @@ print("PASS  column order" if h[:len(want)] == want else f"FAIL  column order  (
 print("PASS  1 kHz rate" if 5600 <= len(rows) <= 6100 else f"FAIL  1 kHz rate  ({len(rows)} rows in 6 s)")
 print("PASS  rows complete" if all(len(x) == len(h) for x in rows) else "FAIL  rows complete")
 print("PASS  no pos_x/tgt_pos_x names, no stamp in front" if "pos_x" not in h and h[1] != "stamp" else "FAIL  names")
+gc = ["safe_pos_x", "gate_state", "gate_trips", "gate_clips", "gate_lead_mm"]
+gs = {x[h.index("gate_state")] for x in rows} if "gate_state" in h else set()   # NaN until the first status arrives (10 Hz), like the pose columns
+print("PASS  gate columns (gate_state %s)" % sorted(gs) if all(c in h for c in gc) and (gs - {"nan"}) and gs <= {"0", "1", "2", "3", "nan"} else f"FAIL  gate columns  ({[c for c in gc if c not in h]}, gate_state {sorted(gs)[:5]})")
 E
 
 # 3. --period instantaneous on a 0.5 s grid, and a period longer than the run
