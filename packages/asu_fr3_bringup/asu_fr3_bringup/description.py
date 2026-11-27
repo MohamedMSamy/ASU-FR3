@@ -25,7 +25,7 @@ from asu_fr3_bringup import overlay
 #   real:   libfranka compensates gravity in the hardware: never use controllers_gravity.yaml there (double compensation).
 # The OLD variants (scene.xml, scene_hand_v1.xml) are in archive/models_old_variants/: copy them back into models/ to use them.
 DEFAULTS = {
-    "mujoco": ("scene_fric_gravcomp_v1.xml", "controllers.yaml"),
+    "mujoco": ("scene_fric_gravcomp_v4.xml", "controllers.yaml"),
     "isaac": ("scene_fric_gravity_v1.xml", "controllers_gravity.yaml"),
     "real": ("scene_fric_v1.xml", "controllers_real.yaml"),
 }
