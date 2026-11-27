@@ -15,6 +15,7 @@
 # Needs nothing running; starts and stops the sim with a generated v4 test scene. About 5 minutes. The raw snapshots stay in
 # data/logs/check_wrench_<time>/; `tools/check_wrench.sh --analyse <that folder>` re-runs only the analysis.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+export FR3_PROJECT=asu-fr3-check-wrench ROS_DOMAIN_ID=94   # its own stack, never the default one (someone's sim may be running): ./fr3 down/up below only touch this one
 ANALYSE_ONLY=0; [ "$1" = "--analyse" ] && { ANALYSE_ONLY=1; shift; }
 SCENE=models/scene_fric_gravcomp_wrenchtest.xml; OUT=${1:-data/logs/check_wrench_$(date +%Y%m%d_%H%M%S)}; mkdir -p "$OUT"
 cleanup() { rm -f "$SCENE"; ./fr3 down mujoco >/dev/null 2>&1; }

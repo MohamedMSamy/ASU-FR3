@@ -71,6 +71,7 @@ SAFE_TOPICS = ("target_pose_safe", "target_joint_safe")
 LO = C.HEAT_GUARD["joint_lower"] + G["joint_margin"]
 HI = C.HEAT_GUARD["joint_upper"] - G["joint_margin"]
 VMAX = C.HEAT_GUARD["joint_speed_limit"]
+RANGE_LO, RANGE_HI = C.HEAT_GUARD["joint_lower"], C.HEAT_GUARD["joint_upper"]   # the hard joint ranges (the model's)
 
 
 def unit(v):
@@ -98,6 +99,7 @@ class Gate(Node):
         self.ws_armed = False       # the workspace trip is armed once the measured TCP has been inside the workspace (start-up readings
         self.meas_outside = False   # can be wrong for a moment: x -0.67 at home, seen 2026-11-27); before that an outside TCP only holds
         self.q = self.dq = None     # measured joints
+        self.q_armed = False        # the joint-range watch is armed once every joint has been inside its margin
         self.t_out = None
         self.over = np.zeros(7, int)
         self.k = None               # last read stiffness (k_pos max, k_rot max)
@@ -238,6 +240,13 @@ class Gate(Node):
         self.dq = np.array([m.velocity[idx[n]] for n in JN])
         frac = np.abs(self.dq) / VMAX
         self.max_dq_frac = max(self.max_dq_frac, float(frac.max()))   # largest since start or reset
+        near = (self.q < RANGE_LO + G["joint_trip_margin"]) | (self.q > RANGE_HI - G["joint_trip_margin"])
+        if not self.q_armed:          # armed once all joints were seen inside (a start-up reading of zeros puts j4 and j6 'at the range')
+            self.q_armed = not np.any(near)
+        elif np.any(near):
+            j = int(np.argmax(near))
+            self.trip(f"joint {j + 1} at {self.q[j]:+.3f} rad, within {G['joint_trip_margin']} rad of its range "
+                      f"{RANGE_LO[j]:+.3f}..{RANGE_HI[j]:+.3f} (bring it back with 08)")
         self.over = np.where(frac > G["joint_speed_fraction"], self.over + 1, 0)
         if np.any(self.over >= 3):
             j = int(np.argmax(frac))
@@ -285,8 +294,12 @@ class Gate(Node):
             bad.append(f"joint {j + 1} reference {q[j]:+.3f} rad outside {LO[j]:+.3f}..{HI[j]:+.3f} (range minus {G['joint_margin']})")
         if self.fk is not None:
             p = self.ref_tcp(q)
-            d = float(np.linalg.norm(p - C.clamp_to_workspace(p)))
-            if d > 0.005:   # 5 mm of slack: a trajectory that starts at the edge (an arm resting 1 mm outside) must still be able to leave it
+            d = float(np.linalg.norm(p - C.clamp_to_workspace(p))) if C.workspace_violation(p) else 0.0
+            d_arm = float(np.linalg.norm(self.meas[0] - C.clamp_to_workspace(self.meas[0]))) if (self.meas is not None and C.workspace_violation(self.meas[0])) else 0.0
+            # more than 5 mm out is allowed only while the reference is NOT further out than the arm (it leads the arm back in: 08 from an
+            # arm resting outside). Not "d_arm + slack": the arm follows an outward trajectory, so that allowance grew with it and the
+            # reference check never fired (found 2026-11-28, check_gate test 15; the measured-TCP trip caught it 15 mm out instead)
+            if d > 0.005 and d > d_arm + 0.001:
                 bad.append(f"reference TCP {np.round(p, 3).tolist()} {d * 1000:.0f} mm outside the workspace ({C.workspace_violation(p)})")
         if len(m.reference.velocities) == len(m.joint_names):
             v = np.abs(np.array([m.reference.velocities[idx[n]] for n in JN])) / VMAX
@@ -518,6 +531,8 @@ class Gate(Node):
             why.append("the TCP is still outside the workspace")
         if self.dq is not None and np.any(np.abs(self.dq) / VMAX > G["joint_speed_fraction"]):
             why.append("a joint is still fast")
+        if self.q is not None and np.any((self.q < RANGE_LO + G["joint_trip_margin"]) | (self.q > RANGE_HI - G["joint_trip_margin"])):
+            why.append("a joint is still at its range: bring it back with 08 first")
         if self.k is not None:
             cp, cr = C.STIFFNESS_CEILING["scripts"]
             if self.k[0] > cp + 1e-6 or self.k[1] > cr + 1e-6:

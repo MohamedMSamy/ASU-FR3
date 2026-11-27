@@ -5,6 +5,7 @@
 # force K x (TCP height - target height) within 10 %, pointing the right way, and the joint torques are not zero.
 #   tools/check_external.sh       (stops any mujoco stack, about 2 minutes, stops it again; the generated scene is deleted at the end)
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+export FR3_PROJECT=asu-fr3-check-external ROS_DOMAIN_ID=91   # its own stack, never the default one (someone's sim may be running): ./fr3 down/up below only touch this one
 FAIL=0
 LOG=$(mktemp); exec > >(tee "$LOG") 2>&1
 ok()  { echo "PASS  $1"; }

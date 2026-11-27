@@ -9,6 +9,7 @@
 #   R4 finger states: 2 x /franka_gripper/joint_states position = /mujoco_hand/state width within 1 mm, after a close to 40 mm
 # About 3 minutes.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+export FR3_PROJECT=asu-fr3-check-render-topics ROS_DOMAIN_ID=95   # its own stack, never the default one (someone's sim may be running): ./fr3 down/up below only touch this one
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"; ./fr3 down mujoco >/dev/null 2>&1' EXIT
 R() { ./fr3 ros2 sim "$@" 2>/dev/null; }
 python3 tools/sim_scene.py --objects peg box24 box30 ball >/dev/null || exit 1

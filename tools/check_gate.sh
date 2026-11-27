@@ -14,6 +14,7 @@
 #     goal cancelled, j1 stops near the edge (1.10..1.26 rad); and the gate's forward kinematics matches the measured TCP (< 2 mm)
 # Needs nothing running; starts and stops the sim (FR3_SCENE, default v4). About 4 minutes.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+export FR3_PROJECT=asu-fr3-check-gate ROS_DOMAIN_ID=90   # its own stack, never the default one (someone's sim may be running): ./fr3 down/up below only touch this one
 S=${FR3_SCENE:-scene_fric_gravcomp_v4.xml}
 R() { ./fr3 ros2 sim "$@" 2>/dev/null; }
 status() { ./fr3 gate sim status; }

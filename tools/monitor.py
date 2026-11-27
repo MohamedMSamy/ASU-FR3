@@ -348,9 +348,11 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        mon.destroy_node()
+        # stop the spin thread BEFORE the node goes: destroying a node another thread still spins crashed with SIGSEGV (exit 139)
         if rclpy.ok():
             rclpy.shutdown()
+        spin.join(timeout=2.0)
+        mon.destroy_node()
 
 
 if __name__ == "__main__":

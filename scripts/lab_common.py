@@ -171,11 +171,15 @@ def _attach_effort_listener(r) -> None:
 
 def hold(r) -> None:
     """Make the controller hold wherever the arm is right now (pose and joint targets)."""
+    prev = getattr(r, "_lab_gate_check", False)
+    r._lab_gate_check = False         # holding must work even after a trip (restored after: hold() also runs at every controller switch)
     try:
         r.set_target(pose=r.end_effector_pose)
         r.set_target_joint(r.joint_values)
     except Exception as exc:  # noqa: BLE001
         print(f"[lab] could not set hold target: {exc}")
+    finally:
+        r._lab_gate_check = prev
 
 
 def settle_target(r, pose=None, secs: float = 1.0) -> None:
@@ -517,15 +521,58 @@ def gate_state(r, wait: float = 2.0):
     return dict(st["got"]) or None
 
 
+class GateTripped(RuntimeError):
+    """The safety gate tripped while a script was sending targets: nothing reaches the controllers any more, the run is not valid."""
+
+
+def close(r) -> None:
+    """Shut ROS down and give crisp_py's spin thread time to leave spin_once: exiting while it is inside crashed (SIGSEGV, exit 139)."""
+    try:
+        r.shutdown()
+    except Exception:  # noqa: BLE001
+        pass
+    time.sleep(0.25)
+
+
+def enforce_gate(r) -> None:
+    """From now on every target this script sends first checks the gate's last status (10 Hz): if it TRIPPED, raise GateTripped, so a
+    run stops at once with an error instead of finishing 'successfully' with the arm still (found 2026-11-28: a trip on a killed
+    script's lingering publisher). hold() bypasses the check."""
+    st = getattr(r, "_lab_gate", None)
+    if FAKE or st is None or getattr(r, "_lab_enforced", False):
+        return
+    r._lab_enforced, r._lab_gate_check = True, True
+    set_t, set_j = r.set_target, r.set_target_joint
+
+    def chk():
+        g = st["got"]
+        if r._lab_gate_check and g.get("state") == "TRIPPED":
+            raise GateTripped(f"the safety gate TRIPPED during the run ({g.get('reason', '')}): the arm got no new targets, the run is NOT "
+                              f"valid. Fix the cause, ./fr3 gate {C.MODE} reset, then run it again.")
+
+    def set_target(*a, **k):
+        chk()
+        return set_t(*a, **k)
+
+    def set_target_joint(*a, **k):
+        chk()
+        return set_j(*a, **k)
+    r.set_target, r.set_target_joint = set_target, set_target_joint
+
+
 def check_gate(r) -> None:
     """Refuse to run while the safety gate is TRIPPED: the controllers would get no new target and the script would 'succeed'
     without the arm moving (found in the lab-day rehearsal, 2026-11-27). Warn if the gate is not running at all."""
     g = gate_state(r)
     if g is None:
-        print("[lab] WARNING: no safety gate status (/safety_gate/status): if the gate is not running, nothing will move. Check the stack log for [gate].")
-    elif g.get("state") == "TRIPPED":
+        close(r)
+        raise SystemExit("[lab] no safety gate status (/safety_gate/status): the gate is not running, so nothing would move. "
+                         "Restart the stack (stack log: [gate]); 08 still works without it.")
+    if g.get("state") == "TRIPPED":
+        close(r)
         raise SystemExit(f"[lab] the safety gate is TRIPPED ({g.get('reason', '')}): nothing would move. Fix the cause, then "
                          f"./fr3 gate {C.MODE} reset (to bring the arm back in first: ./fr3 run {C.MODE} 08).")
+    enforce_gate(r)
 
 
 @contextmanager
@@ -551,6 +598,10 @@ def session(args, script: str, controller: str | None = C.CARTESIAN_CONTROLLER, 
     except KeyboardInterrupt:
         stop_here = True
         print("\n[lab] interrupted: holding current pose.")
+    except GateTripped as exc:
+        stop_here = True
+        print(f"\n[lab] STOPPED: {exc}")
+        raise SystemExit(3) from None
     except BaseException:
         stop_here = True
         raise
@@ -561,5 +612,5 @@ def session(args, script: str, controller: str | None = C.CARTESIAN_CONTROLLER, 
             time.sleep(0.3)           # about 15 messages at 50 Hz: the controller now holds HERE
         if lg:
             print(f"[lab] log written: {lg.stop()}")
-        r.shutdown()
+        close(r)
         signal.signal(signal.SIGINT, old_sigint)

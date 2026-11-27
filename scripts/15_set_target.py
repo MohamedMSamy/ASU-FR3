@@ -78,8 +78,11 @@ def main() -> None:
         L.settle_target(r, goal, a.secs)
         print(f"[lab] target moved to the goal in {T:.1f} s ({lin * 100:.1f} cm/s) and held." + (
             "" if a.activate else " (nothing moves unless the Cartesian controller is active; it will hold this target.)"))
+    except L.GateTripped as exc:
+        print(f"\n[lab] STOPPED: {exc}")
+        raise SystemExit(3) from None
     finally:
-        r.shutdown()
+        L.close(r)
 
 
 if __name__ == "__main__":

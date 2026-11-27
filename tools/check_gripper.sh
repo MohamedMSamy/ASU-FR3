@@ -6,6 +6,7 @@
 # The peg's height is read from /tf (base -> object/peg, published by the plugin): on the table, 10 cm up with the lift, down again.
 #   tools/check_gripper.sh       (stops any mujoco stack, about 3 minutes, stops it again; the generated scene is deleted at the end)
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+export FR3_PROJECT=asu-fr3-check-gripper ROS_DOMAIN_ID=92   # its own stack, never the default one (someone's sim may be running): ./fr3 down/up below only touch this one
 FAIL=0
 LOG=$(mktemp); exec > >(tee "$LOG") 2>&1
 ok()  { echo "PASS  $1"; }

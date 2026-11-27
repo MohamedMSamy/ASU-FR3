@@ -6,6 +6,7 @@
 #   tools/check_mapping.sh          (stops any mujoco stack, starts one with the test scene, about 2 minutes, stops it again)
 # Prints PASS/FAIL per check, exit code 1 if any failed. The generated model files are deleted at the end.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+export FR3_PROJECT=asu-fr3-check-mapping ROS_DOMAIN_ID=93   # its own stack, never the default one (someone's sim may be running): ./fr3 down/up below only touch this one
 FAIL=0
 LOG=$(mktemp); exec > >(tee "$LOG") 2>&1     # FAIL lines printed by the python blocks count too
 ok()  { echo "PASS  $1"; }

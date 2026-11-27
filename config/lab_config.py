@@ -134,6 +134,37 @@ def workspace_box(ws=None):
     return np.array([xs.min(), ys.min(), w["z_min"]]), np.array([xs.max(), ys.max(), w["z_max"]])
 
 
+def _check_workspace(w):
+    """Impossible WORKSPACE numbers (a typo) must stop everything at start with a clear message, not make the clamp behave strangely."""
+    bad = []
+    try:
+        r0, r1, a0, a1, z0, z1, reach = (float(w[k]) for k in ("r_min", "r_max", "az_min_deg", "az_max_deg", "z_min", "z_max", "reach"))
+        sh = np.asarray(w["shoulder"], dtype=float).reshape(3)
+    except Exception as exc:  # noqa: BLE001
+        return [f"WORKSPACE needs r_min, r_max, az_min_deg, az_max_deg, z_min, z_max, reach and shoulder (x, y, z) ({exc})"]
+    if not 0.0 <= r0 < r1:
+        bad.append(f"r_min {r0} must be >= 0 and below r_max {r1}")
+    if not -180.0 < a0 < a1 < 180.0:
+        bad.append(f"azimuth {a0}..{a1} deg must be increasing and inside -180..180")
+    if not z0 < z1:
+        bad.append(f"z_min {z0} must be below z_max {z1}")
+    if reach <= 0.0:
+        bad.append(f"reach {reach} must be positive")
+    elif not bad:
+        zs = np.linspace(z0, z1, 60)
+        room = np.sqrt(np.clip(reach ** 2 - (zs - sh[2]) ** 2, 0.0, None))      # the largest radius the reach sphere allows at each height
+        if not np.any(np.minimum(room, r1) > r0 + 0.01):
+            bad.append(f"the reach sphere ({reach} m around {sh.tolist()}) leaves no room between r_min {r0} and r_max {r1} at any height")
+        elif workspace_violation(READY_POS, w):
+            bad.append(f"the test position READY_POS {READY_POS.tolist()} is outside it ({workspace_violation(READY_POS, w)})")
+    return bad
+
+
+_bad = _check_workspace(WORKSPACE)
+if _bad:
+    raise ValueError("lab_config.py: WORKSPACE is not possible: " + "; ".join(_bad) + ". Fix the numbers (nothing will run until then).")
+
+
 # ----------------------------------------------------------------------------
 # STIFFNESS CEILINGS (Mohamed, 2026-11-27): k_pos [N/m], k_rot [N m/rad] of the cartesian_impedance_controller. VR streams at most
 # k_rot 30 (11-19: k_rot 60 under VR spun the wrist into the velocity reflex; the sim shows the same 20 Hz chatter with its 2 ms delay),
@@ -155,6 +186,7 @@ GATE = dict(
     joint_margin=0.10,       # rad: joint targets kept this far inside the joint range (HEAT_GUARD joint_lower/upper)
     joint_speed_fraction=0.70,   # TRIP when |dq| of any joint passes this fraction of its limit (HEAT_GUARD joint_speed_limit), 3 samples
     trip_margin=0.015,       # m: TRIP when the measured TCP is this far outside the workspace (a push, a fault)
+    joint_trip_margin=0.05,  # rad: TRIP when a MEASURED joint comes this close to its hard range (before the robot's own reflex)
     pose_max_age=0.10,       # s: no fresh measured pose -> HOLD (nothing new forwarded)
     safe_stiffness=(300.0, 15.0),  # set on every TRIP (calms an oscillating controller)
     vr_node_pattern="vr",    # a publisher whose node name contains this is treated as VR (ceiling "vr")
@@ -243,3 +275,33 @@ SNAPSHOT_PARAMS = [
     "variable_max_stiffness.translational", "variable_max_stiffness.rotational",
     "variable_stiffness.enabled",
 ]
+
+
+def _check_limits():
+    """The same for the speed limits, the stiffness ceilings, the gate and the joint guards."""
+    bad = []
+    for name, lim in LIMITS.items():
+        if not 0.0 < lim["lin_speed"] <= lim["max_lin_speed"]:
+            bad.append(f"LIMITS['{name}']: lin_speed {lim['lin_speed']} must be > 0 and <= max_lin_speed {lim['max_lin_speed']}")
+        for k in ("ang_speed", "max_accel", "max_corner_jump"):
+            if not lim[k] > 0.0:
+                bad.append(f"LIMITS['{name}']: {k} {lim[k]} must be > 0")
+    for row, (kp, kr) in STIFFNESS_CEILING.items():
+        if not (0.0 < kp <= 900.0 and 0.0 < kr <= 60.0):
+            bad.append(f"STIFFNESS_CEILING['{row}'] {kp}/{kr} must be > 0 and <= 900/60 (the controller clamps there anyway)")
+    if STIFFNESS_CEILING["vr"][1] > STIFFNESS_CEILING["scripts"][1]:
+        bad.append("STIFFNESS_CEILING: the VR rotation ceiling must not be above the scripts' one")
+    for k, v in GATE.items():
+        if isinstance(v, (int, float)) and not v > 0:
+            bad.append(f"GATE['{k}'] {v} must be > 0")
+    if not 0.0 < GATE["joint_speed_fraction"] <= 1.0:
+        bad.append(f"GATE['joint_speed_fraction'] {GATE['joint_speed_fraction']} must be in (0, 1]")
+    lo, hi = np.asarray(HEAT_GUARD["joint_lower"]), np.asarray(HEAT_GUARD["joint_upper"])
+    if np.any(lo + 2 * GATE["joint_margin"] >= hi):
+        bad.append("HEAT_GUARD: every joint_lower must be well below its joint_upper (more than twice GATE joint_margin)")
+    return bad
+
+
+_bad = _check_limits()
+if _bad:
+    raise ValueError("lab_config.py: " + "; ".join(_bad) + ". Fix the numbers (nothing will run until then).")
