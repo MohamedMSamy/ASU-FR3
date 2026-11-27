@@ -45,13 +45,18 @@ def main():
     lim = C.LIMITS["real"]
     lo, hi = lim["bounds_min"], lim["bounds_max"]
     print(f"\n  lab_config.py   : {lc_path}  [{lc_src}]")
-    print("  SAFETY BOX (the scripts refuse to command anything outside; the controller itself has no box):")
-    print(f"      x {lo[0]:+.2f} .. {hi[0]:+.2f} m    y {lo[1]:+.2f} .. {hi[1]:+.2f} m    z {lo[2]:+.2f} .. {hi[2]:+.2f} m   (base frame)")
+    w = C.WORKSPACE
+    print("  WORKSPACE (the same in sim and real; the safety gate clamps every target into it, the scripts refuse points outside):")
+    print(f"      radius {w['r_min']:.3f} .. {w['r_max']:.3f} m   azimuth {w['az_min_deg']:+.1f} .. {w['az_max_deg']:+.1f} deg   z {w['z_min']:.3f} .. {w['z_max']:.3f} m   "
+          f"reach {w['reach']:.3f} m from the shoulder   (base frame)")
+    g = C.GATE
+    print(f"      safety gate: lead {g['max_lead_pos']} m / {g['max_lead_rot']} rad, output speed {g['max_lin_speed']} m/s, TRIP at "
+          f"{g['joint_speed_fraction']:.0%} of a joint's speed limit; stiffness ceilings {C.STIFFNESS_CEILING}")
     print(f"      speed: default {lim['lin_speed']} m/s, cap {lim['max_lin_speed']} m/s; angular {lim['ang_speed']} rad/s; max accel {lim['max_accel']} m/s^2")
     print("      this is the ASU lab box: VERIFY IT FOR YOUR TABLE AND FIXTURES before you continue.")
     rp = C.READY_POS
-    if any(rp[i] < lo[i] or rp[i] > hi[i] for i in range(3)):
-        warn.append(f"READY_POS {list(map(float, rp))} is outside the real safety box: the hold/waypoint scripts would refuse it")
+    if C.workspace_violation(rp):
+        warn.append(f"READY_POS {list(map(float, rp))} is outside the workspace: the hold/waypoint scripts would refuse it")
 
     # ---- the controllers file
     cf_path, cf_src = locate(cf_name)

@@ -11,6 +11,7 @@
 #   ./fr3 vr [mode] [--pos S --rot S ...]     Quest 2 teleop: ROS-TCP endpoint + vr_* tools inside the running stack
 #   ./fr3 scale [mode] --pos S --rot S        change the VR scales while ./fr3 vr runs
 #   ./fr3 setk [mode] <k_pos> <k_rot>         set the Cartesian stiffness live (no restart)
+#   ./fr3 gate [mode] status|reset            the safety gate: its state, or clear a TRIP (archive/docs/SAFETY_GATE.md)
 #   ./fr3 rec [mode] NAME SECONDS [--period S] [--mean]   record the controller introspection stream (1 kHz; --period S = one row every S s) to data/logs
 #   ./fr3 cmp NAME [--tag T] [--steps]        compare the latest sim and real log of a test (offline, no stack needed)
 #   ./fr3 cmp-all                             the same for the whole standard test set
@@ -169,6 +170,12 @@ case "$cmd" in
          [ $# -eq 2 ] || die "usage: ./fr3 setk [mode] <k_pos> <k_rot>"
          dc "$MODE_ARG" exec $(tty_flag) stack /usr/local/bin/asu-fr3-entrypoint bash -c 'for d in /ws_override/bin /opt/asu_fr3/bin; do [ -f "$d/setk.sh" ] && source "$d/setk.sh" && break; done; setk "$@"' _ "$@";;
   rec)   mode_arg "$@"; shift "$MODE_SHIFT"; bin_run "$MODE_ARG" rec.sh "$@";;
+  gate)  mode_arg "$@"; shift "$MODE_SHIFT"
+         case "${1:-status}" in
+           status) dc "$MODE_ARG" exec -T stack /usr/local/bin/asu-fr3-entrypoint bash -c 'timeout 5 ros2 topic echo --once --field data /safety_gate/status 2>/dev/null | head -1 || echo "no status: is the gate running? (stack log: [gate])"';;
+           reset)  dc "$MODE_ARG" exec -T stack /usr/local/bin/asu-fr3-entrypoint bash -c 'timeout 10 ros2 service call /safety_gate/reset std_srvs/srv/Trigger | grep -E "success|message"';;
+           *) die "usage: ./fr3 gate [mode] status|reset";;
+         esac;;
   cmp|cmp-all)   # offline: one-off container, no stack needed (reads and writes ./data/logs)
     docker compose -p asu-fr3-tools run --rm --no-deps $(tty_flag) -e PYTHONPATH="$LAB_PYTHONPATH" -e DIRS="/ws_override/bin /opt/asu_fr3/bin" \
       stack bash -c "$FIND_AND_RUN" _ "$([ "$cmd" = cmp ] && echo cmp.sh || echo cmp_all.sh)" "$@";;

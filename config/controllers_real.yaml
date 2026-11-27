@@ -117,6 +117,9 @@
 
   joint_impedance_controller:
     ros__parameters:
+      topics:   # only the safety gate (tools/safety_gate.py) publishes here; tools publish target_pose / target_joint
+        target_pose: target_pose_safe
+        target_joint: target_joint_safe
       joints:
         - fr3_joint1
         - fr3_joint2
@@ -163,6 +166,9 @@
 
   cartesian_impedance_controller:
     ros__parameters:
+      topics:   # only the safety gate (tools/safety_gate.py) publishes here; tools publish target_pose / target_joint
+        target_pose: target_pose_safe
+        target_joint: target_joint_safe
       joints:
         - fr3_joint1
         - fr3_joint2

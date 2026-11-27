@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""safety_gate.py -- the one node between every tool and the controllers (archive/docs/SAFETY_GATE.md). Started by the stack in every mode.
+
+  any tool -> /target_pose  -> [gate] -> /target_pose_safe  -> cartesian / joint impedance controllers
+  any tool -> /target_joint -> [gate] -> /target_joint_safe -> (the controllers read only the *_safe topics: config/controllers*.yaml)
+
+Cartesian targets, in order: sanity (NaN, quaternion norm, frame) -> WORKSPACE clamp (lab_config.py, radial, the same in sim and real)
+-> speed limit of the output (any step becomes a ramp) -> lead limit (at most max_lead_pos / max_lead_rot from the MEASURED pose, so the
+spring force stays <= k x lead). Joint targets: sanity -> joint range minus a margin -> lead limit from the measured joints.
+
+States: PASS (nothing changed) / LIMITING (a clamp or limit is active) / HOLD (no fresh measured pose or no input: nothing new forwarded)
+/ TRIPPED (output frozen at the last safe target, joint targets not forwarded, stiffness set to GATE["safe_stiffness"]; only
+`./fr3 gate reset` clears it). A TRIP comes from: a joint faster than joint_speed_fraction of its limit (the controller is going
+unstable: vr_1 on 11-19), the measured TCP outside the workspace by trip_margin, a stiffness above its ceiling (STIFFNESS_CEILING; the "vr"
+row while a VR node publishes), or a second publisher on a target topic.
+
+If the gate dies, the controllers receive nothing new and hold the last target. Status: /safety_gate/status (JSON string, 10 Hz);
+events: data/logs/gate_<mode>_<time>.csv (one row per state change or new kind of limit, flushed). Every limit is in lab_config.GATE.
+"""
+import csv
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+for d in ("/ws_override/config", "/opt/asu_fr3/config", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config")):
+    if os.path.isfile(os.path.join(d, "lab_config.py")):
+        sys.path.insert(0, d)
+        break
+import lab_config as C  # noqa: E402
+
+import rclpy  # noqa: E402
+from geometry_msgs.msg import PoseStamped  # noqa: E402
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue  # noqa: E402
+from controller_manager_msgs.srv import ListControllers  # noqa: E402
+from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.qos import QoSProfile, qos_profile_sensor_data  # noqa: E402
+from scipy.spatial.transform import Rotation, Slerp  # noqa: E402
+from sensor_msgs.msg import JointState  # noqa: E402
+from std_msgs.msg import String  # noqa: E402
+from std_srvs.srv import Trigger  # noqa: E402
+
+G = dict(C.GATE)      # live copy: TIGHTER values may be set with ros2 param set /safety_gate <name> <value> (never looser than lab_config)
+TUNABLE = ("max_lead_pos", "max_lead_rot", "max_lin_speed", "max_ang_speed", "max_joint_lead", "joint_speed_fraction")
+CTRL = "/" + C.CARTESIAN_CONTROLLER
+K_NAMES = [f"task.k_pos_{a}" for a in "xyz"] + [f"task.k_rot_{a}" for a in "xyz"]
+JN = C.JOINT_NAMES
+LO = C.HEAT_GUARD["joint_lower"] + G["joint_margin"]
+HI = C.HEAT_GUARD["joint_upper"] - G["joint_margin"]
+VMAX = C.HEAT_GUARD["joint_speed_limit"]
+
+
+def unit(v):
+    n = np.linalg.norm(v)
+    return v / n if n > 0 else v
+
+
+def toward(a: Rotation, b: Rotation, max_angle: float):
+    """Rotation from a towards b by at most max_angle [rad]; (result, limited?)."""
+    ang = float(np.linalg.norm((b * a.inv()).as_rotvec()))
+    if ang <= max_angle or ang == 0.0:
+        return b, False
+    return Slerp([0.0, 1.0], Rotation.concatenate([a, b]))(max_angle / ang), True
+
+
+class Gate(Node):
+    def __init__(self):
+        super().__init__("safety_gate")
+        self.mode = os.environ.get("CRISP_LAB_MODE", "sim")
+        self.state, self.reason = "HOLD", "starting"
+        self.raw = None             # last valid raw target (pos, Rotation, time)
+        self.raw_j = None           # last valid raw joint target (q, time)
+        self.out = None             # last output target (pos, Rotation)
+        self.meas = None            # measured TCP (pos, Rotation, time)
+        self.ws_armed = False       # the workspace trip is armed once the measured TCP has been inside the workspace (start-up readings
+        self.meas_outside = False   # can be wrong for a moment: x -0.67 at home, seen 2026-11-27); before that an outside TCP only holds
+        self.q = self.dq = None     # measured joints
+        self.t_out = None
+        self.over = np.zeros(7, int)
+        self.k = None               # last read stiffness (k_pos max, k_rot max)
+        self.count = {k: 0 for k in ("forwarded", "dropped", "clip_workspace", "clip_speed", "clip_lead", "clip_joint_range",
+                                     "clip_joint_lead", "trips")}
+        self.last_logged = {}
+        self.max_dq_frac = 0.0
+
+        logdir = os.environ.get("FR3_LOG_DIR", "/home/ros/data/logs")
+        os.makedirs(logdir, exist_ok=True)
+        self.evpath = os.path.join(logdir, f"gate_{self.mode}_{time.strftime('%Y%m%d_%H%M%S')}.csv")
+        self.evfile = open(self.evpath, "w", newline="")
+        self.ev = csv.writer(self.evfile)
+        self.ev.writerow(["t", "state", "event", "detail"])
+
+        rel = QoSProfile(depth=1)
+        self.pub_pose = self.create_publisher(PoseStamped, "target_pose_safe", rel)
+        self.pub_joint = self.create_publisher(JointState, "target_joint_safe", rel)
+        self.pub_status = self.create_publisher(String, "safety_gate/status", 10)
+        # best effort subscriptions accept both reliable and best-effort publishers
+        self.create_subscription(PoseStamped, "target_pose", self.on_target, qos_profile_sensor_data)
+        self.create_subscription(JointState, "target_joint", self.on_target_joint, qos_profile_sensor_data)
+        self.create_subscription(PoseStamped, "current_pose", self.on_pose, qos_profile_sensor_data)
+        self.create_subscription(JointState, C.JOINT_STATE_TOPIC, self.on_joints, qos_profile_sensor_data)
+        self.create_service(Trigger, "safety_gate/reset", self.on_reset)
+        for k in TUNABLE:
+            self.declare_parameter(k, float(G[k]))
+        self.add_on_set_parameters_callback(self.on_params)
+        self.get_cli = self.create_client(GetParameters, CTRL + "/get_parameters")
+        self.set_cli = self.create_client(SetParameters, CTRL + "/set_parameters")
+        self.cm_cli = self.create_client(ListControllers, "/controller_manager/list_controllers")
+        self.joint_ctrl_active = False   # the joint lead limit applies only while the joint impedance controller runs (for the
+                                         # Cartesian one, target_joint is just the nullspace posture, often far from the joints)
+        self.create_timer(0.01, self.step)          # 100 Hz output
+        self.create_timer(0.1, self.publish_status)
+        self.create_timer(1.0, self.watch_slow)     # stiffness and publishers
+        w = C.WORKSPACE
+        self.event("start", f"workspace r {w['r_min']}..{w['r_max']} az {w['az_min_deg']}..{w['az_max_deg']} z {w['z_min']}..{w['z_max']} "
+                   f"reach {w['reach']}; lead {G['max_lead_pos']} m / {G['max_lead_rot']} rad; speed {G['max_lin_speed']} m/s; "
+                   f"ceilings {C.STIFFNESS_CEILING}; events {self.evpath}", force=True)
+
+    # ------------------------------------------------------------------ bookkeeping
+    def event(self, kind, detail, force=False, level="info"):
+        now = time.time()
+        if not force and now - self.last_logged.get(kind, 0.0) < 1.0:
+            return
+        self.last_logged[kind] = now
+        self.ev.writerow([f"{now:.3f}", self.state, kind, detail])
+        self.evfile.flush()
+        msg = f"[gate] {self.state} {kind}: {detail}"
+        lg = self.get_logger()
+        if level == "error":           # one call site per severity (rclpy refuses a changing severity at one call site)
+            lg.error(msg)
+        elif level == "warn":
+            lg.warning(msg)
+        else:
+            lg.info(msg)
+
+    def set_state(self, s, reason):
+        if s != self.state:
+            old = self.state
+            self.state, self.reason = s, reason
+            self.event("state", f"{old} -> {s} ({reason})", force=True, level="error" if s == "TRIPPED" else "info")
+        else:
+            self.reason = reason
+
+    def trip(self, reason):
+        if self.state == "TRIPPED":
+            return
+        self.count["trips"] += 1
+        self.set_state("TRIPPED", reason)
+        self.set_stiffness(*G["safe_stiffness"])
+
+    def on_params(self, params):
+        from rcl_interfaces.msg import SetParametersResult
+        for p in params:
+            if p.name not in TUNABLE:
+                continue
+            v = float(p.value)
+            if not (0.0 < v <= C.GATE[p.name] + 1e-12):
+                self.event("param", f"{p.name} {v} refused: only tighter than lab_config ({C.GATE[p.name]}) is allowed live", force=True, level="warn")
+                return SetParametersResult(successful=False, reason=f"only 0 < value <= {C.GATE[p.name]} (lab_config.GATE)")
+        for p in params:
+            if p.name in TUNABLE:
+                G[p.name] = float(p.value)
+                self.event("param", f"{p.name} = {float(p.value)}", force=True, level="warn")
+        return SetParametersResult(successful=True)
+
+    # ------------------------------------------------------------------ inputs
+    def on_pose(self, m):
+        p = m.pose.position
+        o = m.pose.orientation
+        self.meas = (np.array([p.x, p.y, p.z]), Rotation.from_quat([o.x, o.y, o.z, o.w]), time.monotonic())
+        d = float(np.linalg.norm(self.meas[0] - C.clamp_to_workspace(self.meas[0])))
+        self.meas_outside = d > G["trip_margin"]
+        if not self.meas_outside and not self.ws_armed:
+            self.ws_armed = True
+            self.event("armed", f"measured TCP {np.round(self.meas[0], 3).tolist()} inside the workspace: workspace trip armed", force=True)
+        elif self.meas_outside and not self.ws_armed:
+            self.event("not_armed", f"measured TCP {np.round(self.meas[0], 3).tolist()} is {d * 1000:.0f} mm outside the workspace "
+                       "before it was ever inside (start-up reading, or the arm starts outside): holding, not tripping", level="warn")
+        elif self.meas_outside:
+            self.trip(f"measured TCP {np.round(self.meas[0], 3).tolist()} is {d * 1000:.0f} mm outside the workspace "
+                      f"({C.workspace_violation(self.meas[0])})")
+
+    def on_joints(self, m):
+        idx = {n: i for i, n in enumerate(m.name)}
+        if not all(n in idx for n in JN) or len(m.velocity) < len(m.name):
+            return
+        self.q = np.array([m.position[idx[n]] for n in JN])
+        self.dq = np.array([m.velocity[idx[n]] for n in JN])
+        frac = np.abs(self.dq) / VMAX
+        self.max_dq_frac = max(self.max_dq_frac, float(frac.max()))   # largest since start or reset
+        self.over = np.where(frac > G["joint_speed_fraction"], self.over + 1, 0)
+        if np.any(self.over >= 3):
+            j = int(np.argmax(frac))
+            self.trip(f"joint {j + 1} at {self.dq[j]:+.2f} rad/s, above {G['joint_speed_fraction']:.0%} of its limit {VMAX[j]:.2f} "
+                      "(the controller is going unstable)")
+
+    def sane_frame(self, frame):
+        return frame in ("", C.BASE_FRAME, "/" + C.BASE_FRAME)
+
+    def on_target(self, m):
+        p, o = m.pose.position, m.pose.orientation
+        v = np.array([p.x, p.y, p.z, o.x, o.y, o.z, o.w])
+        why = ""
+        if not np.all(np.isfinite(v)):
+            why = "NaN or inf"
+        elif abs(np.linalg.norm(v[3:]) - 1.0) > 1e-3:
+            why = f"quaternion norm {np.linalg.norm(v[3:]):.4f}"
+        elif not self.sane_frame(m.header.frame_id):
+            why = f"frame '{m.header.frame_id}' is not '{C.BASE_FRAME}'"
+        if why:
+            self.count["dropped"] += 1
+            self.event("dropped", f"target_pose: {why}", level="warn")
+            return
+        self.raw = (v[:3], Rotation.from_quat(v[3:]), time.monotonic())
+
+    def on_target_joint(self, m):
+        idx = {n: i for i, n in enumerate(m.name)}
+        if not all(n in idx for n in JN) or len(m.position) < len(m.name):
+            self.count["dropped"] += 1
+            self.event("dropped", "target_joint: not all 7 joints named", level="warn")
+            return
+        q = np.array([m.position[idx[n]] for n in JN])
+        if not np.all(np.isfinite(q)):
+            self.count["dropped"] += 1
+            self.event("dropped", "target_joint: NaN or inf", level="warn")
+            return
+        self.raw_j = (q, time.monotonic(), m)
+        self.forward_joint()
+
+    # ------------------------------------------------------------------ output
+    def step(self):
+        now = time.monotonic()
+        if self.meas is None or now - self.meas[2] > G["pose_max_age"]:
+            if self.state != "TRIPPED":
+                self.set_state("HOLD", "no fresh measured pose")
+            return
+        if self.meas_outside and not self.ws_armed:
+            if self.state != "TRIPPED":
+                self.set_state("HOLD", "measured TCP outside the workspace before it was ever inside (bring it in with 08 home)")
+            self.out, self.t_out = None, None
+            return
+        if self.state == "TRIPPED":
+            if self.out is not None:          # keep the frozen target fresh (the controller would hold it anyway)
+                self.publish_pose(*self.out)
+            return
+        if self.raw is None or now - self.raw[2] > 0.5:
+            self.set_state("HOLD", "no target input")
+            self.out, self.t_out = None, None     # the next input engages again from the measured pose
+            return
+        if self.out is None:                  # engage: start from the measured pose, then ramp
+            self.out = (self.meas[0].copy(), self.meas[1])
+            self.t_out = now
+        dt = float(np.clip(now - (self.t_out or now), 0.001, 0.05))
+        self.t_out = now
+        limits = []
+
+        tgt = C.clamp_to_workspace(self.raw[0])
+        if np.linalg.norm(tgt - self.raw[0]) > 1e-6:
+            limits.append("workspace")
+            self.count["clip_workspace"] += 1
+            self.event("clip_workspace", f"raw {np.round(self.raw[0], 3).tolist()} -> {np.round(tgt, 3).tolist()} "
+                       f"({C.workspace_violation(self.raw[0])})", level="warn")
+        rot = self.raw[1]
+
+        step = tgt - self.out[0]
+        smax = G["max_lin_speed"] * dt
+        if np.linalg.norm(step) > smax:
+            tgt = self.out[0] + unit(step) * smax
+            limits.append("speed")
+        rot, lim = toward(self.out[1], rot, G["max_ang_speed"] * dt)
+        if lim:
+            limits.append("speed")
+        if "speed" in limits:
+            self.count["clip_speed"] += 1
+
+        lead = tgt - self.meas[0]
+        if np.linalg.norm(lead) > G["max_lead_pos"]:
+            tgt = self.meas[0] + unit(lead) * G["max_lead_pos"]
+            limits.append("lead")
+        rot, lim = toward(self.meas[1], rot, G["max_lead_rot"])
+        if lim or "lead" in limits:
+            if "lead" not in limits:
+                limits.append("lead")
+            self.count["clip_lead"] += 1
+            self.event("clip_lead", f"target {np.linalg.norm(self.raw[0] - self.meas[0]) * 1000:.0f} mm from the hand: limited to "
+                       f"{G['max_lead_pos'] * 1000:.0f} mm / {G['max_lead_rot']} rad", level="warn")
+
+        self.out = (tgt, rot)
+        self.publish_pose(tgt, rot)
+        self.count["forwarded"] += 1
+        self.set_state("LIMITING" if limits else "PASS", ",".join(limits) if limits else "")
+
+    def publish_pose(self, p, r):
+        m = PoseStamped()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.header.frame_id = C.BASE_FRAME
+        m.pose.position.x, m.pose.position.y, m.pose.position.z = (float(v) for v in p)
+        x, y, z, w = r.as_quat()
+        m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w = float(x), float(y), float(z), float(w)
+        self.pub_pose.publish(m)
+
+    def forward_joint(self):
+        if self.state == "TRIPPED" or self.q is None:
+            return
+        q, _, msg = self.raw_j
+        out = np.clip(q, LO, HI)
+        if np.any(out != q):
+            self.count["clip_joint_range"] += 1
+            self.event("clip_joint_range", f"raw {np.round(q, 3).tolist()} kept {G['joint_margin']} rad inside the range", level="warn")
+        lead = out - self.q
+        big = (np.abs(lead) > G["max_joint_lead"]) & self.joint_ctrl_active
+        if np.any(big):
+            out = np.where(big, self.q + np.sign(lead) * G["max_joint_lead"], out)
+            self.count["clip_joint_lead"] += 1
+            self.event("clip_joint_lead", f"joint target {np.round(np.abs(lead).max(), 3)} rad from the joint: limited to "
+                       f"{G['max_joint_lead']} rad", level="warn")
+        m = JointState()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.name = list(JN)
+        m.position = [float(v) for v in out]
+        if len(msg.velocity) == len(msg.name):
+            idx = {n: i for i, n in enumerate(msg.name)}
+            m.velocity = [float(msg.velocity[idx[n]]) for n in JN]
+        if len(msg.effort) == len(msg.name):
+            idx = {n: i for i, n in enumerate(msg.name)}
+            m.effort = [float(msg.effort[idx[n]]) for n in JN]
+        self.pub_joint.publish(m)
+
+    # ------------------------------------------------------------------ slow watches
+    def watch_slow(self):
+        names = []
+        for topic in ("target_pose", "target_joint"):
+            infos = self.get_publishers_info_by_topic(topic)
+            names += [i.node_name for i in infos]
+            if len(infos) > 1:
+                self.trip(f"{len(infos)} publishers on /{topic}: {', '.join(i.node_namespace.rstrip('/') + '/' + i.node_name for i in infos)}")
+        vr = any(G["vr_node_pattern"] in n.lower() for n in names)
+        if self.cm_cli.service_is_ready():
+            self.cm_cli.call_async(ListControllers.Request()).add_done_callback(self.on_controllers)
+        if self.get_cli.service_is_ready():
+            fut = self.get_cli.call_async(GetParameters.Request(names=K_NAMES))
+            fut.add_done_callback(lambda f, vr=vr: self.check_k(f, vr))
+
+    def on_controllers(self, fut):
+        try:
+            cs = fut.result().controller
+        except Exception:  # noqa: BLE001
+            return
+        self.joint_ctrl_active = any(c.name == C.JOINT_CONTROLLER and c.state == "active" for c in cs)
+
+    def check_k(self, fut, vr):
+        try:
+            vals = [v.double_value for v in fut.result().values]
+        except Exception:  # noqa: BLE001
+            return
+        if len(vals) != 6:
+            return
+        kp, kr = max(vals[:3]), max(vals[3:])
+        self.k = (kp, kr)
+        row = "vr" if vr else "scripts"
+        cp, cr = C.STIFFNESS_CEILING[row]
+        if kp > cp + 1e-6 or kr > cr + 1e-6:
+            self.trip(f"stiffness {kp:g}/{kr:g} above the {row} ceiling {cp:g}/{cr:g} (lab_config.STIFFNESS_CEILING)")
+
+    def set_stiffness(self, kp, kr):
+        if not self.set_cli.service_is_ready():
+            self.event("stiffness", "controller parameter service not ready: stiffness NOT lowered", force=True, level="error")
+            return
+        ps = [Parameter(name=n, value=ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=float(kp if "pos" in n else kr)))
+              for n in K_NAMES]
+        self.set_cli.call_async(SetParameters.Request(parameters=ps))
+        self.event("stiffness", f"set to {kp:g}/{kr:g}", force=True, level="warn")
+
+    def on_reset(self, req, res):
+        if self.state != "TRIPPED":
+            res.success, res.message = True, f"not tripped (state {self.state})"
+            return res
+        why = []
+        if self.meas is None:
+            why.append("no measured pose")
+        elif np.linalg.norm(self.meas[0] - C.clamp_to_workspace(self.meas[0])) > G["trip_margin"]:
+            why.append("the TCP is still outside the workspace")
+        if self.dq is not None and np.any(np.abs(self.dq) / VMAX > G["joint_speed_fraction"]):
+            why.append("a joint is still fast")
+        if self.k is not None:
+            cp, cr = C.STIFFNESS_CEILING["scripts"]
+            if self.k[0] > cp + 1e-6 or self.k[1] > cr + 1e-6:
+                why.append("the stiffness is still above the ceiling")
+        for topic in ("target_pose", "target_joint"):
+            if self.count_publishers(topic) > 1:
+                why.append(f"still more than one publisher on /{topic}")
+        if why:
+            res.success, res.message = False, "reset refused: " + "; ".join(why)
+            self.event("reset", res.message, force=True, level="warn")
+            return res
+        self.out, self.t_out, self.over[:] = None, None, 0
+        self.set_state("HOLD", "reset: the next target starts from the measured pose")
+        res.success, res.message = True, "reset: output restarts from the measured pose"
+        return res
+
+    def publish_status(self):
+        s = dict(state=self.state, reason=self.reason, counts=self.count, stiffness=self.k, max_dq_frac=round(self.max_dq_frac, 3))
+        if self.meas is not None:
+            s["tcp"] = np.round(self.meas[0], 4).tolist()
+        if self.out is not None and self.raw is not None:
+            s["out_minus_raw_mm"] = round(float(np.linalg.norm(self.out[0] - self.raw[0])) * 1000, 1)
+        self.pub_status.publish(String(data=json.dumps(s)))
+
+
+def main():
+    rclpy.init()
+    n = Gate()
+    try:
+        rclpy.spin(n)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        n.evfile.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -62,32 +62,125 @@ READY_POS = np.array([0.40, 0.00, 0.45])
 # Safety limits, per mode.  The scripts REFUSE to command anything outside the
 # box, and cap speeds.  Tighten the "real" column for your table/fixtures.
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# WORKSPACE: ONE region for sim and real (Mohamed, 2026-11-27), radial because the arm's reach is round: a slice of a thick ring
+# around the base axis (radius r = sqrt(x^2 + y^2), azimuth atan2(y, x), height z) cut by a sphere around the shoulder (reach).
+# Numbers from data/box_points.csv (12 points moved to by hand on 2026-11-26), kept 2 cm inside them (the box_from_points.py rule):
+#   r_max   0.767 - 0.02;   azimuth -76.3 deg (at r 0.488) and +69.2 deg (at r 0.707) minus 2 cm of arc;   z 0.013 + 0.02 .. 0.791 - 0.02;
+#   reach   largest distance of a point from the shoulder (0, 0, 0.333), 0.822, minus 0.02.
+#   r_min   NOT from the points (they give 0.336 near the table, but home is at r 0.307): 0.28 keeps home 2.7 cm inside. TO CONFIRM.
+# Used by the scripts (check_bounds), the VR clamp handler and the safety gate (tools/safety_gate.py), in every mode.
+# ----------------------------------------------------------------------------
+WORKSPACE = dict(
+    r_min=0.28, r_max=0.747,
+    az_min_deg=-73.9, az_max_deg=67.6,
+    z_min=0.033, z_max=0.771,
+    shoulder=np.array([0.0, 0.0, 0.333]), reach=0.802,
+)
+
+
+def workspace_violation(p, ws=None):
+    """'' if p (base frame, m) is inside the workspace, else what it breaks (for messages)."""
+    w = ws or WORKSPACE
+    x, y, z = (float(v) for v in p)
+    r, az = float(np.hypot(x, y)), float(np.degrees(np.arctan2(y, x)))
+    bad = []
+    if r < w["r_min"] - 1e-9 or r > w["r_max"] + 1e-9:
+        bad.append(f"radius {r:.3f} outside {w['r_min']}..{w['r_max']}")
+    if az < w["az_min_deg"] - 1e-6 or az > w["az_max_deg"] + 1e-6:
+        bad.append(f"azimuth {az:.1f} deg outside {w['az_min_deg']}..{w['az_max_deg']}")
+    if z < w["z_min"] - 1e-9 or z > w["z_max"] + 1e-9:
+        bad.append(f"z {z:.3f} outside {w['z_min']}..{w['z_max']}")
+    d = float(np.linalg.norm(np.asarray(p, float) - w["shoulder"]))
+    if d > w["reach"] + 1e-9:
+        bad.append(f"{d:.3f} m from the shoulder, reach {w['reach']}")
+    return "; ".join(bad)
+
+
+def clamp_to_workspace(p, ws=None):
+    """The nearest-ish point inside the workspace: r, azimuth and z clamped, then pulled towards the shoulder onto the reach sphere."""
+    w = ws or WORKSPACE
+    q = np.asarray(p, dtype=float).copy()
+    for _ in range(3):
+        r = float(np.hypot(q[0], q[1]))
+        az = float(np.clip(np.degrees(np.arctan2(q[1], q[0])), w["az_min_deg"], w["az_max_deg"]))
+        r = float(np.clip(r, w["r_min"], w["r_max"]))
+        q = np.array([r * np.cos(np.radians(az)), r * np.sin(np.radians(az)), float(np.clip(q[2], w["z_min"], w["z_max"]))])
+        v = q - w["shoulder"]
+        d = float(np.linalg.norm(v))
+        if d > w["reach"]:
+            q = w["shoulder"] + v * (w["reach"] / d)
+        if not workspace_violation(q, w):
+            break
+    return q
+
+
+def workspace_margin(p, ws=None):
+    """Distance [m] from p to the nearest workspace face (negative outside); azimuth faces measured as arc length at p's radius."""
+    w = ws or WORKSPACE
+    x, y, z = (float(v) for v in p)
+    r, az = float(np.hypot(x, y)), float(np.arctan2(y, x))
+    d = float(np.linalg.norm(np.asarray(p, float) - w["shoulder"]))
+    return min(r - w["r_min"], w["r_max"] - r, r * (az - np.radians(w["az_min_deg"])), r * (np.radians(w["az_max_deg"]) - az),
+               z - w["z_min"], w["z_max"] - z, w["reach"] - d)
+
+
+def workspace_box(ws=None):
+    """Axis-aligned box around the workspace (for drawings and old code that wants a box); the workspace itself is NOT this box."""
+    w = ws or WORKSPACE
+    a = np.radians(np.linspace(w["az_min_deg"], w["az_max_deg"], 200))
+    xs = np.concatenate([w["r_min"] * np.cos(a), w["r_max"] * np.cos(a)])
+    ys = np.concatenate([w["r_min"] * np.sin(a), w["r_max"] * np.sin(a)])
+    return np.array([xs.min(), ys.min(), w["z_min"]]), np.array([xs.max(), ys.max(), w["z_max"]])
+
+
+# ----------------------------------------------------------------------------
+# STIFFNESS CEILINGS (Mohamed, 2026-11-27): k_pos [N/m], k_rot [N m/rad] of the cartesian_impedance_controller. VR streams at most
+# k_rot 30 (11-19: k_rot 60 under VR spun the wrist into the velocity reflex; the sim shows the same 20 Hz chatter with its 2 ms delay),
+# scripts at most 60. `./fr3 setk` refuses above the "scripts" row; the safety gate trips if a VR publisher is live with k_rot above 30.
+# Raise only here (a file edit, recorded in git and in every log JSON).
+# ----------------------------------------------------------------------------
+STIFFNESS_CEILING = dict(scripts=(900.0, 60.0), vr=(900.0, 30.0))
+
+# ----------------------------------------------------------------------------
+# SAFETY GATE (tools/safety_gate.py; archive/docs/SAFETY_GATE.md). The controllers listen on target_pose_safe / target_joint_safe;
+# only the gate publishes there. Same numbers in every mode.
+# ----------------------------------------------------------------------------
+GATE = dict(
+    max_lead_pos=0.05,       # m: target at most this far from the measured TCP (force <= k_pos x 0.05: 45 N at 900, 15 N at 300)
+    max_lead_rot=0.35,       # rad: the same for the orientation (the controller clips at 0.5)
+    max_lin_speed=0.30,      # m/s: the output target moves at most this fast (any step becomes a ramp); scripts cap at 0.10 themselves
+    max_ang_speed=1.0,       # rad/s
+    max_joint_lead=0.25,     # rad: joint target at most this far from the measured joint
+    joint_margin=0.10,       # rad: joint targets kept this far inside the joint range (HEAT_GUARD joint_lower/upper)
+    joint_speed_fraction=0.70,   # TRIP when |dq| of any joint passes this fraction of its limit (HEAT_GUARD joint_speed_limit), 3 samples
+    trip_margin=0.015,       # m: TRIP when the measured TCP is this far outside the workspace (a push, a fault)
+    pose_max_age=0.10,       # s: no fresh measured pose -> HOLD (nothing new forwarded)
+    safe_stiffness=(300.0, 15.0),  # set on every TRIP (calms an oscillating controller)
+    vr_node_pattern="vr",    # a publisher whose node name contains this is treated as VR (ceiling "vr")
+)
+
 LIMITS = {
-    "sim": dict(
-        bounds_min=np.array([0.20, -0.40, 0.25]),
-        bounds_max=np.array([0.65, 0.40, 0.75]),
-        lin_speed=0.10,      # m/s   default speed for ramps
-        ang_speed=0.50,      # rad/s
-        max_lin_speed=0.30,  # hard cap, scripts refuse above this
-        max_accel=1.0,       # m/s^2 refuse geometry above this (centripetal / speed-up)
-        max_corner_jump=0.15,  # m/s  sudden velocity change allowed at polygon corners
-    ),
+    # sim and real share EVERYTHING since 2026-11-27 (Mohamed): the same workspace (bounds_* = its bounding box, the check itself is
+    # workspace_violation) and the same speeds, so a sim test is the test the real arm will get. (Before: sim box x 0.20..0.65, z 0.25..0.75,
+    # speed 0.10/cap 0.30; real box x 0.30..0.54, y -0.38..0.38, z 0.10..0.55.)
     "real": dict(
-        bounds_min=np.array([0.30, -0.38, 0.10]),
-        bounds_max=np.array([0.54, 0.38, 0.55]),
-        lin_speed=0.05,
-        ang_speed=0.25,
-        max_lin_speed=0.10,
-        max_accel=0.4,
-        max_corner_jump=0.05,
+        bounds_min=workspace_box()[0],
+        bounds_max=workspace_box()[1],
+        lin_speed=0.05,      # m/s   default speed for ramps
+        ang_speed=0.25,      # rad/s
+        max_lin_speed=0.10,  # hard cap, scripts refuse above this
+        max_accel=0.4,       # m/s^2 refuse geometry above this (centripetal / speed-up)
+        max_corner_jump=0.05,  # m/s  sudden velocity change allowed at polygon corners
     ),
 }
+LIMITS["sim"] = dict(LIMITS["real"])
 # The "heat" profile (19_heat_cycle.py): the box of the REAL arm in both modes, and the speeds the digital twin team asked for
 # (lin 0.25 m/s, cap 0.30, accel 0.8, ang 0.45 rad/s). The "real" column above is NOT touched: no other script gets faster. A script chooses
 # the profile by calling use_profile("heat") before it builds its argument defaults; nothing else changes unless a script asks.
 LIMITS["heat"] = dict(
-    bounds_min=np.array([0.30, -0.38, 0.10]),
-    bounds_max=np.array([0.54, 0.38, 0.55]),
+    bounds_min=workspace_box()[0],
+    bounds_max=workspace_box()[1],
     lin_speed=0.25,
     ang_speed=0.45,
     max_lin_speed=0.30,

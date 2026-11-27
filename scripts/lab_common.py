@@ -73,13 +73,11 @@ def error_axes(cur_pos, cur_rot: Rotation, tgt_pos, tgt_rot: Rotation):
 
 
 def check_bounds(p) -> None:
+    """Refuse a point outside the WORKSPACE of lab_config.py (one radial region for sim and real)."""
     p = np.asarray(p, dtype=float)
-    if np.any(p < C.BOUNDS_MIN) or np.any(p > C.BOUNDS_MAX):
-        raise ValueError(
-            f"point {np.round(p, 3)} is outside the safety box "
-            f"{C.BOUNDS_MIN} .. {C.BOUNDS_MAX} (mode={C.MODE}). "
-            "Edit LIMITS in lab_config.py if this is intended."
-        )
+    why = C.workspace_violation(p)
+    if why:
+        raise ValueError(f"point {np.round(p, 3)} is outside the workspace ({why}; mode={C.MODE}). Edit WORKSPACE in lab_config.py if intended.")
 
 
 def _smooth(u: float) -> float:
@@ -450,7 +448,9 @@ def confirm_real(args) -> None:
     if C.MODE != "real" or FAKE or getattr(args, "yes", False):
         return
     print("\n*** REAL ROBOT MODE ***")
-    print(f"Safety box: {C.BOUNDS_MIN} .. {C.BOUNDS_MAX} m, max ramp speed {C.LIM['max_lin_speed']} m/s")
+    w = C.WORKSPACE
+    print(f"Workspace: r {w['r_min']}..{w['r_max']} m, azimuth {w['az_min_deg']}..{w['az_max_deg']} deg, z {w['z_min']}..{w['z_max']} m, "
+          f"reach {w['reach']} m from the shoulder; max ramp speed {C.LIM['max_lin_speed']} m/s")
     print("Check: workspace clear, user stop in hand, FCI/brakes OK, low gains set.")
     if input("Type 'go' to continue: ").strip().lower() != "go":
         print("aborted.")

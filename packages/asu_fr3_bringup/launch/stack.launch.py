@@ -19,6 +19,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchContext, LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    ExecuteProcess,
     IncludeLaunchDescription,
     OpaqueFunction,
     Shutdown,
@@ -314,6 +315,17 @@ def generate_launch_description():
                 executable="target_viz",
                 name="target_viz",
                 condition=IfCondition(use_rviz),
+            ),
+            # the safety gate: the controllers read only target_pose_safe / target_joint_safe (config/controllers*.yaml), which only this
+            # node publishes. The repo copy (tools/, mounted) wins over the baked one. No respawn on purpose: a restart would forget a TRIP.
+            ExecuteProcess(
+                name="safety_gate",
+                cmd=["bash", "-c", "for d in /ws_override/tools /opt/asu_fr3/tools; do [ -f $d/safety_gate.py ] && "
+                     "PYTHONPATH=/ws_override/config:/opt/asu_fr3/config:$PYTHONPATH exec python3 $d/safety_gate.py; done; "
+                     "echo 'safety_gate.py not found: the controllers will receive no targets'; exit 1"],
+                additional_env={"CRISP_LAB_MODE": PythonExpression(["'real' if '", mode, "' == 'real' else 'sim'"]),
+                                "FR3_LOG_DIR": "/home/ros/data/logs"},
+                output="screen",
             ),
             Node(
                 package="asu_fr3_bringup",
