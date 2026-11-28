@@ -299,7 +299,7 @@ class Gate(Node):
             d_arm = float(np.linalg.norm(self.meas[0] - C.clamp_to_workspace(self.meas[0]))) if (self.meas is not None and C.workspace_violation(self.meas[0])) else 0.0
             # more than 5 mm out is allowed only while the reference is NOT further out than the arm (it leads the arm back in: 08 from an
             # arm resting outside). Not "d_arm + slack": the arm follows an outward trajectory, so that allowance grew with it and the
-            # reference check never fired (found 2026-11-28, check_gate test 15; the measured-TCP trip caught it 15 mm out instead)
+            # reference check never fired (found 2026-11-28 in a test; the measured-TCP trip caught it 15 mm out instead)
             if d > 0.005 and d > d_arm + 0.001:
                 bad.append(f"reference TCP {np.round(p, 3).tolist()} {d * 1000:.0f} mm outside the workspace ({C.workspace_violation(p)})")
         if len(m.reference.velocities) == len(m.joint_names):

@@ -20,7 +20,7 @@ RViz shows the table and the objects (topic /mujoco/object_markers); their poses
   tools/sim_scene.py --model v3                 another model with fingers (v5 is the default)
 
 Objects (sizes in mm, square in x and y, so the hand can grasp them at any yaw):
-  peg     cylinder 12 diameter, 60 tall, 50 g (the same peg as tools/check_gripper.sh)
+  peg     cylinder 12 diameter, 60 tall, 50 g (the same peg as the gripper test)
   box24   24 x 24 x 30, 150 g
   box30   30 x 30 x 40, 500 g
   ball    sphere 40 diameter, 100 g

@@ -2,7 +2,7 @@
 
 A Franka FR3 with the CRISP Cartesian impedance controllers, in one Docker image. You start it, you send targets, you stop it.
 
-Contents: 1 build, 2 `./fr3` commands, 3 the numbered scripts (00 to 20), 4 the other tools (safety gate, monitor, VR, play scene, tests), 5 settings you can change, 6 defaults (scene, controllers, gains, models, limits), 7 how to change a default, 8 recording a terminal session, 9 where things end up, 10 if something goes wrong, 11 sharing the topics with another computer.
+Contents: 1 build, 2 `./fr3` commands, 3 the numbered scripts (00 to 20), 4 the other tools (safety gate, monitor, VR, play scene), 5 settings you can change, 6 defaults (scene, controllers, gains, models, limits), 7 how to change a default, 8 recording a terminal session, 9 where things end up, 10 if something goes wrong, 11 sharing the topics with another computer.
 
 ## 1. Build it (once, about an hour the first time)
 
@@ -600,7 +600,7 @@ Commands:
 | cancels a trajectory goal (`08`, `ros2 action`) whose reference leaves the joint ranges (minus 0.1 rad), moves a joint too fast, or takes the hand more than 5 mm out of the workspace (the arm stops at the edge) | 70 % of the joint speed limit; `WORKSPACE` |
 | **trips**: a joint above 70 % of its speed limit, a joint within 0.05 rad of its range, the hand 15 mm outside the workspace, a stiffness above the ceiling, a second publisher on a target topic, anything but the gate on a `_safe` topic | |
 
-RViz (`--rviz`) draws the workspace as a wireframe, green, red while TRIPPED, with the raw target (red axes) and the safe target the controller follows (green axes). `tools/try_trip.sh [speed|stiffness|publisher|trajectory|all]` trips the gate on purpose in your running sim so you can watch it. A trip holds the arm, sets the stiffness to 300/15 and cancels trajectory goals; `./fr3 gate [mode] reset` clears it once the cause is gone. `./fr3 gate [mode] status` prints the state and counters; every event goes to `data/logs/gate_<mode>_<time>.csv`. Limits can be tightened live (`./fr3 ros2 param set /safety_gate joint_speed_fraction 0.5`), never loosened. If the gate is not running, nothing reaches the controllers: the arm holds.
+RViz (`--rviz`) draws the workspace as a wireframe, green, red while TRIPPED, with the raw target (red axes) and the safe target the controller follows (green axes). A trip holds the arm, sets the stiffness to 300/15 and cancels trajectory goals; `./fr3 gate [mode] reset` clears it once the cause is gone. `./fr3 gate [mode] status` prints the state and counters; every event goes to `data/logs/gate_<mode>_<time>.csv`. Limits can be tightened live (`./fr3 ros2 param set /safety_gate joint_speed_fraction 0.5`), never loosened. If the gate is not running, nothing reaches the controllers: the arm holds.
 
 **Live monitor** `./fr3 monitor [mode] [--once]`: a terminal dashboard of the safety gate's state, the target the controller follows, the spring force and torque, joint torques and speeds, and who publishes the targets. Run it in a second terminal.
 
@@ -618,11 +618,7 @@ Switch to the Cartesian controller first, with a target at the current pose so n
 
 Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`, `safety_gate.py`) or by the lab work (`ksweep_summary.py`; `box_from_points.py` prints the box 2 cm inside the points of script 07, the rule the workspace numbers came from). Run any of them with `./fr3 run <name>.py`.
 
-**External torque and wrench** (read-only, `real` and `mujoco` modes): `franka_robot_state_broadcaster` publishes about 1000 times a second `/franka_robot_state_broadcaster/external_joint_torques` (JointState, the effort field), `.../external_wrench_in_base_frame` and `.../external_wrench_in_stiffness_frame` (WrenchStamped, the stiffness frame is the TCP). On the real arm it is Franka's own estimate; in the sim it is the load of the contacts on the robot (no noise, bias or filter). `tools/check_external.sh` tests it in the sim (a press on a table must equal the Cartesian spring force); `tools/check_wrench.sh` tests the force in three directions and the moments (where the force acts), in two hand orientations. In the sim the wrench is the exact contact wrench at the TCP, the moments included; a contact on the arm instead of the hand is still reported as a TCP wrench, as on the real arm.
-
-**Sim replay of the real tests** `tools/sim_replay.sh run SUFFIX` (sim stack up; it replays on the model the stack started with) replays the 2026-11-19 tests with the real runs' arguments, gains and start poses; `tools/sim_replay.sh compare SUFFIX` prints sim against real per test (`18_sim_vs_real.py`). About 40 minutes for the whole set; `--only NAME ...` for a few.
-
-**VR replay** `tools/vr_replay.sh run SUFFIX` / `compare SUFFIX` streams the `/target_pose` of a recorded real VR session into the sim at its own timing (gains 900/30) and compares tracking, TCP and joint torques with the real run (`NAME`, `REAL`, `KT`, `KR`, `MARGIN` pick another session; header of the script).
+**External torque and wrench** (read-only, `real` and `mujoco` modes): `franka_robot_state_broadcaster` publishes about 1000 times a second `/franka_robot_state_broadcaster/external_joint_torques` (JointState, the effort field), `.../external_wrench_in_base_frame` and `.../external_wrench_in_stiffness_frame` (WrenchStamped, the stiffness frame is the TCP). On the real arm it is Franka's own estimate; in the sim it is the load of the contacts on the robot (no noise, bias or filter). In the sim the wrench is the exact contact wrench at the TCP, the moments included; a contact on the arm instead of the hand is still reported as a TCP wrench, as on the real arm.
 
 **Play scene with objects (sim).** `tools/sim_scene.py --objects peg box24 box30 ball` writes `models/scene_play.xml`: model v5 (arm and fingers) with a table and the objects (`--model v3` for v3; run it again to change the scene, `--help` for sizes). Start it with `FR3_SCENE=scene_play.xml ./fr3 up mujoco --rviz`: this replaces the default model (v4, no fingers) for that start. RViz shows the objects; their poses are on `/tf` (`base -> object/<name>`). Pick up the peg:
 
@@ -634,22 +630,7 @@ Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspe
 ./fr3 run sim 15 --xyz 0.45 0 0.435 --down --yes
 ```
 
-**Rendering in Isaac Sim (VLA team):** everything a renderer needs is on topics (joints, fingers, object poses, the shapes); `docs/RENDER_INTERFACE.md` lists them. `tools/record_render_bag.sh` records them while the arm picks up the peg (`data/bags/`), so the Isaac side can be built without our stack.
-
-**Tests (sim).** Each prints PASS or FAIL per check. The ones marked "own stack" stop any sim stack and start their own test scene; the others need `./fr3 up mujoco`.
-
-| Script | Tests | Time | Run after changing |
-|---|---|---|---|
-| `tools/check_gate.sh` | the safety gate, 15 checks (own stack, v4) | 13 min | `safety_gate.py`, `lab_config.py`, the controller files |
-| `tools/check_gripper.sh` | the simulated hand and object poses (own stack, v5; `GRIP_BASE=v3`) | 3 min | the plugin, a model with fingers |
-| `tools/check_external.sh` | external torques and wrench, a press on a table (own stack, v4) | 3 min | the plugin |
-| `tools/check_wrench.sh` | wrench forces and moments, three presses (own stack, v4) | 5 min | the plugin, v4 |
-| `tools/check_mapping.sh` | the plugin maps joints by name (own stack) | 2 min | the plugin |
-| `tools/check_render_topics.sh` | the topics a renderer needs: rates, the scene rebuilt from the markers, object poses, fingers (own stack, play scene) | 3 min | the plugin, `sim_scene.py`, `docs/RENDER_INTERFACE.md` |
-| `tools/check_gate_edges.sh` | `08` from outside the workspace, a joint driven to its range, back-to-back scripts, a killed script, the gate killed (own stack) | 6 min | `safety_gate.py`, `lab_common.py` |
-| `tools/check_paths.sh` | every path is checked against the workspace before moving: all edges, a line cutting the inner radius, the start slack (own stack) | 4 min | `lab_common.py`, the scripts, `WORKSPACE` |
-| `tools/check_rec.sh` | the recorder | 1 min | `rec_introspection.py` |
-| `tools/check_heat.sh` | script 19 | 6 min | `19_heat_cycle.py` |
+**Rendering in Isaac Sim (VLA team):** everything a renderer needs is on topics (the robot description, arm joints at 1 kHz, finger joints at 100 Hz, object poses on `/tf`, the shapes on `/mujoco/object_markers`). `tools/record_render_bag.sh` records them while the arm picks up the peg (`data/bags/`), so the Isaac side can be built without our stack.
 
 ## 5. Settings you can change
 
@@ -701,7 +682,7 @@ Not set in the files, so the controller's built-in values apply (from reading th
 | Model | Scene | What it is | Used for |
 |---|---|---|---|
 | **v4** | `scene_fric_gravcomp_v4.xml` | the most realistic arm: joints 1 and 4 fitted to the real sine sweeps (friction, damping, rotor inertia), the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (with it the sim shows the real wrist chatter at `k_rot` 60). Physics every 2 ms. Hand welded open, no fingers | **the sim default** |
-| v5 | `scene_fric_gravcomp_v5.xml` | v4's arm with fingers and pads and a working gripper; physics every 1 ms, so the delay is 2 steps. Same as v4 on the replayed 5-min VR session; it does not show the wrist chatter at `k_rot` 60, so it is not the default yet | grasping: the play scene, `./fr3 gripper mujoco`, `check_gripper.sh` |
+| v5 | `scene_fric_gravcomp_v5.xml` | v4's arm with fingers and pads and a working gripper; physics every 1 ms, so the delay is 2 steps. Same as v4 on the replayed 5-min VR session; it does not show the wrist chatter at `k_rot` 60, so it is not the default yet | grasping: the play scene, `./fr3 gripper mujoco` |
 | v3 | `scene_fric_gravcomp_v3.xml` | v5 without the torque reading and the delay (the first model with fingers) | comparisons only |
 | v1 | `scene_fric_gravcomp_v1.xml`, `scene_fric_gravity_v1.xml`, `scene_fric_v1.xml` | the first friction-tuned arm (one friction level, 2.3 x the real sliding friction) | the Isaac stand-in (`scene_fric_gravity_v1.xml`), old comparisons |
 
@@ -722,7 +703,7 @@ Two switches in the model file's `<custom>` block, read by the simulator: `link_
 
 | Limit | `sim` and `real` | `heat` (only `19_heat_cycle.py`) |
 |---|---|---|
-| workspace (`WORKSPACE`) | a radius range around the base axis (`r_min`, `r_max`), an azimuth range, a z range, and at most `reach` from the shoulder; the numbers in use: `python3 tools/ws_points.py show`. The tests and the lab-day checks compute their points from it (`tools/ws_points.py`), so it can be tuned freely | the same |
+| workspace (`WORKSPACE`) | a radius range around the base axis (`r_min`, `r_max`), an azimuth range, a z range, and at most `reach` from the shoulder; the numbers in use: `python3 tools/ws_points.py show`; whether the arm reaches all of it (hand down, joint ranges, self-collision, table): `tools/ws_from_limits.sh check`. The tests and the lab-day checks compute their points from it (`tools/ws_points.py`), so it can be tuned freely | the same |
 | default target speed `lin_speed` | 0.05 m/s | 0.25 m/s |
 | default rotation speed `ang_speed` | 0.25 rad/s | 0.45 rad/s |
 | speed cap `max_lin_speed` | 0.10 m/s | 0.30 m/s |
@@ -791,7 +772,7 @@ Which folders your edits reach without a rebuild: `config/`, `models/`, `scripts
 | any other controller parameter, live | `./fr3 ros2 [mode] param set /cartesian_impedance_controller <name> <value>`, for example `task.k_pos_x 300.0`, `use_friction false`, `filter.target_pose 0.5`. Numbers with a decimal point (`300.0`, not `300`). List them with `./fr3 ros2 [mode] param list /cartesian_impedance_controller`, read one with `param get`. The joint controller is `/joint_impedance_controller` (for example `nullspace.stiffness 5.0`) | at once; lost when the stack restarts |
 | a controller parameter for good | edit the file of the mode in `config/` (`controllers.yaml` for sim, `controllers_gravity.yaml` for isaac, `controllers_real.yaml` for real), then `./fr3 down` and `./fr3 up <mode>`. Another file for one start: `CONTROLLERS_FILE=name.yaml ./fr3 up sim` | the next start |
 | the simulated arm (friction, armature, mass) | edit a model in `models/` (`fr3_fric_gravcomp_v4.xml` is the sim default); a change worth keeping goes into a new file (`v6`) with its own scene. Another scene for one start: `FR3_SCENE=name.xml ./fr3 up sim`; for good: `scene_for` in `./fr3`. The launch refuses a scene and controllers file that would compensate gravity twice or not at all | the next start |
-| the workspace (sim and real) | edit `WORKSPACE` in `config/lab_config.py` (radius, azimuth, z, reach; the comment above it says where each number came from). New corner points: `./fr3 run real 07 --out box_points.csv` | the next script run; the gate at the next stack start |
+| the workspace (sim and real) | edit `WORKSPACE` in `config/lab_config.py` (radius, azimuth, z, reach; the comment above it says where each number came from), or let `tools/ws_from_limits.sh fit --write` set the largest one the arm reaches with the hand down inside its joint ranges (`--fix az_min_deg=-90,az_max_deg=90,z_min=0.035` keeps numbers you choose, e.g. for fixtures; `--help`) | the next script run; the gate at the next stack start |
 | a safety gate limit | edit `GATE` in `config/lab_config.py`; tighter for one session: `./fr3 ros2 param set /safety_gate <name> <value>` | the next stack start; live: at once |
 | ports, domain, image name, RViz profile, robot address | a line in `.env` (copy `.env.example`), see section 5 | the next start |
 | the VR scales | `./fr3 scale [mode] --pos 0.5 --rot 0.3` while it runs, or `--pos` and `--rot` when starting it | at once |

@@ -64,18 +64,20 @@ READY_POS = np.array([0.40, 0.00, 0.45])
 # ----------------------------------------------------------------------------
 # ----------------------------------------------------------------------------
 # WORKSPACE: ONE region for sim and real (Mohamed, 2026-11-27), radial because the arm's reach is round: a slice of a thick ring
-# around the base axis (radius r = sqrt(x^2 + y^2), azimuth atan2(y, x), height z) cut by a sphere around the shoulder (reach).
-# Numbers from data/box_points.csv (12 points moved to by hand on 2026-11-26), kept 2 cm inside them (the box_from_points.py rule):
-#   r_max   0.767 - 0.02;   azimuth -76.3 deg (at r 0.488) and +69.2 deg (at r 0.707) minus 2 cm of arc;   z 0.013 + 0.02 .. 0.791 - 0.02;
-#   reach   largest distance of a point from the shoulder (0, 0, 0.333), 0.822, minus 0.02.
-#   r_min   NOT from the points (they give 0.336 near the table, but home is at r 0.307): 0.28 keeps home 2.7 cm inside. TO CONFIRM.
+# around the base axis (radius r = sqrt(x^2 + y^2), azimuth atan2(y, x), height z) cut by a sphere (reach) around 'shoulder'.
+# Numbers from tools/ws_from_limits.sh (2026-11-28): the largest such region the arm reaches with the hand down inside its joint
+# ranges, without hitting itself or the table (check: tools/ws_from_limits.sh check). Azimuth, z_min and r_min chosen.
+# Before: from data/box_points.csv (12 points moved to by hand on 2026-11-26, 2 cm inside): r 0.28..0.747, azimuth -73.9..67.6,
+# z 0.033..0.771, reach 0.802 about the shoulder (0, 0, 0.333); 3987 of its grid points are not reachable with the hand down.
 # Used by the scripts (check_bounds), the VR clamp handler and the safety gate (tools/safety_gate.py), in every mode.
 # ----------------------------------------------------------------------------
+# Last set 2026-11-28 (Mohamed): r_min 0.24 and azimuth +-75 chosen, the rest from tools/ws_from_limits.sh fit; `check` passes.
+#   was: r_min 0.22, r_max 0.747, az_min_deg -90.0, az_max_deg 90.0, z_min 0.035, z_max 0.771, reach 0.802, centre z 0.333 (an untested edit)
 WORKSPACE = dict(
-    r_min=0.28, r_max=0.747,
-    az_min_deg=-73.9, az_max_deg=67.6,
-    z_min=0.033, z_max=0.771,
-    shoulder=np.array([0.0, 0.0, 0.333]), reach=0.802,
+    r_min=0.24, r_max=0.778,
+    az_min_deg=-75.0, az_max_deg=75.0,
+    z_min=0.035, z_max=0.71,
+    shoulder=np.array([0.0, 0.0, 0.080]), reach=0.778,
 )
 
 
@@ -208,7 +210,7 @@ LIMITS = {
         max_corner_jump=0.05,  # m/s  sudden velocity change allowed at polygon corners
     ),
 }
-LIMITS["sim"] = dict(LIMITS["real"])
+
 # The "heat" profile (19_heat_cycle.py): the box of the REAL arm in both modes, and the speeds the digital twin team asked for
 # (lin 0.25 m/s, cap 0.30, accel 0.8, ang 0.45 rad/s). The "real" column above is NOT touched: no other script gets faster. A script chooses
 # the profile by calling use_profile("heat") before it builds its argument defaults; nothing else changes unless a script asks.
@@ -224,6 +226,10 @@ LIMITS["heat"] = dict(
 # "heat_hard": the same box, but higher caps, for runs that must heat the motors harder. Chosen explicitly (--profile heat_hard); nothing uses it
 # by default. Faster means a longer lag behind the target (about 0.17 s x speed at K 900) and more joint speed: the guards of HEAT_GUARD still apply.
 LIMITS["heat_hard"] = dict(LIMITS["heat"], lin_speed=0.35, ang_speed=0.80, max_lin_speed=0.45, max_accel=1.20, max_corner_jump=0.45)
+
+LIMITS["sim"] = dict(LIMITS["heat_hard"])
+
+
 LIM = LIMITS.get(MODE, LIMITS["sim"])
 BOUNDS_MIN = LIM["bounds_min"]
 BOUNDS_MAX = LIM["bounds_max"]

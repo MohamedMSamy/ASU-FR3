@@ -4,7 +4,7 @@
 #   tools/record_render_bag.sh                    -> data/bags/play_pick_<time>/ (mcap) and a printed summary (topics, counts, rates)
 # Topics: /robot_description, /franka/joint_states (arm, 1 kHz), /franka_gripper/joint_states (fingers, 100 Hz), /tf (object poses,
 # 100 Hz; also the arm's links), /tf_static, /mujoco/object_markers (the shapes, 30 Hz), /current_pose (TCP, 250 Hz).
-# Interface description: docs/RENDER_INTERFACE.md. Starts and stops its own play-scene stack. About 3 minutes.
+# Starts and stops its own play-scene stack. About 3 minutes.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 export FR3_PROJECT=asu-fr3-record-render-bag ROS_DOMAIN_ID=96   # its own stack, never the default one (someone's sim may be running): ./fr3 down/up below only touch this one
 NAME=play_pick_$(date +%Y%m%d_%H%M%S); mkdir -p data/bags
