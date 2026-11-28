@@ -754,11 +754,9 @@ def home_first(r, ev, speed):
     ev.add("start", "home_start", f"largest joint move {np.degrees(err):.0f} deg, {T:.0f} s")
     L.ensure_controller(r, "joint_trajectory_controller")
     try:
-        r.joint_trajectory_controller_client.send_joint_config(list(C.JOINT_NAMES), [float(x) for x in C.READY_Q], T, blocking=True)
+        L.send_trajectory(r, C.READY_Q, T)       # through the safety gate (whole path checked first)
     except KeyboardInterrupt:
-        print("\n[heat] interrupted: stopping the trajectory here.")
-        r.joint_trajectory_controller_client.send_joint_config(list(C.JOINT_NAMES), [float(x) for x in r.joint_values], 1.0, blocking=False)
-        time.sleep(1.2)
+        print("\n[heat] interrupted: the trajectory was cancelled, the arm stops here.")
         raise
     L.hold(r)
     L.settle_target(r, r.end_effector_pose)       # the Cartesian controller latches the home pose, not an older target

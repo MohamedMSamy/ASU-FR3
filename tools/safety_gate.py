@@ -24,6 +24,15 @@ Phase 2 (2026-11-27):
     controller then holds where it is, at the edge). Any other trip while it is active cancels the goals too.
   * a publisher other than the gate on /target_pose_safe or /target_joint_safe TRIPS (it would bypass every check).
 
+Trajectories (2026-11-28): goals go to the gate's action /safety_gate/follow_joint_trajectory (FollowJointTrajectory, the same
+messages), which checks the WHOLE path before the arm moves (sampled every 10 ms the way the controller interpolates it, from the
+joints now: joint ranges minus joint_margin, joint speeds, the TCP in the workspace on every 3rd sample and the last), then forwards it
+to the trajectory controller and relays feedback, cancel and result. A refused goal aborts with the reason in error_string. While
+TRIPPED only a goal that ends at READY_Q (homing, 08) is accepted. A goal sent straight to the controller (not through the gate) or a
+publisher on its joint_trajectory topic TRIPS and is cancelled. The runtime trajectory guard above stays as the second check, and
+keeps cancelling a bad reference while TRIPPED too. A reference outside the joint margin or the workspace is allowed while it is not
+further out than the arm (it leads the arm back in).
+
 RViz: /safety_gate/workspace_markers (MarkerArray, transient local, 1 Hz) draws the WORKSPACE as a wireframe in `base`: green, red
 while TRIPPED (config/asu_fr3.rviz shows it with the raw and the safe target).
 
@@ -48,6 +57,12 @@ import rclpy  # noqa: E402
 from geometry_msgs.msg import PoseStamped  # noqa: E402
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue  # noqa: E402
 from action_msgs.srv import CancelGoal  # noqa: E402
+from action_msgs.msg import GoalStatus, GoalStatusArray  # noqa: E402
+from control_msgs.action import FollowJointTrajectory  # noqa: E402
+from rclpy.action import ActionClient, ActionServer, CancelResponse  # noqa: E402
+from rclpy.callback_groups import ReentrantCallbackGroup  # noqa: E402
+from rclpy.qos import qos_profile_action_status_default  # noqa: E402
+from trajectory_msgs.msg import JointTrajectory  # noqa: E402
 from control_msgs.msg import JointTrajectoryControllerState  # noqa: E402
 from controller_manager_msgs.srv import ListControllers  # noqa: E402
 from rcl_interfaces.srv import GetParameters, SetParameters  # noqa: E402
@@ -105,7 +120,12 @@ class Gate(Node):
         self.over = np.zeros(7, int)
         self.k = None               # last read stiffness (k_pos max, k_rot max)
         self.count = {k: 0 for k in ("forwarded", "dropped", "clip_workspace", "clip_speed", "clip_lead", "clip_joint_range",
-                                     "clip_joint_lead", "trips", "idle_sync", "traj_cancel")}
+                                     "clip_joint_lead", "trips", "idle_sync", "traj_cancel",
+                                     "traj_goals", "traj_refused", "traj_bypass")}
+        self.traj_check_ms = None   # how long the last whole-path check took
+        self.own_goals = set()      # goal ids the gate forwarded to the trajectory controller
+        self.seen_goals = {}        # other goal ids seen executing on the controller -> first time seen
+        self.t_cancel_tripped = 0.0
         self.active = None          # names of the active controllers (None until the controller manager answered)
         self.t_sync = 0.0
         self.last_logged = {}
@@ -137,6 +157,15 @@ class Gate(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, "/robot_description", self.on_description, latched)
         self.cancel_cli = self.create_client(CancelGoal, f"/{JTC}/follow_joint_trajectory/_action/cancel_goal")
+        # their own (reentrant) group: a goal's execute coroutine waits seconds for the result, and in the node's default
+        # (mutually exclusive) group that wait would block every other callback of the gate
+        grp = ReentrantCallbackGroup()
+        self.jtc_ac = ActionClient(self, FollowJointTrajectory, f"/{JTC}/follow_joint_trajectory", callback_group=grp)
+        self.traj_srv = ActionServer(self, FollowJointTrajectory, "safety_gate/follow_joint_trajectory", self.execute_traj,
+                                     cancel_callback=self.cancel_traj, callback_group=grp)
+        self.fwd = {}               # our goal handle id -> the forwarded goal handle
+        self.create_subscription(GoalStatusArray, f"/{JTC}/follow_joint_trajectory/_action/status", self.on_jtc_status,
+                                 qos_profile_action_status_default)
         self.create_service(Trigger, "safety_gate/reset", self.on_reset)
         for k in TUNABLE:
             self.declare_parameter(k, float(G[k]))
@@ -150,6 +179,7 @@ class Gate(Node):
         self.create_timer(0.1, self.publish_status)
         self.create_timer(1.0, self.watch_slow)     # stiffness and publishers
         self.create_timer(0.25, self.poll_controllers)
+        self.create_timer(0.1, self.watch_bypass)
         w = C.WORKSPACE
         self.event("start", f"workspace r {w['r_min']}..{w['r_max']} az {w['az_min_deg']}..{w['az_max_deg']} z {w['z_min']}..{w['z_max']} "
                    f"reach {w['reach']}; lead {G['max_lead_pos']} m / {G['max_lead_rot']} rad; speed {G['max_lin_speed']} m/s; "
@@ -290,6 +320,8 @@ class Gate(Node):
                 return
         bad = []
         out = (q < LO) | (q > HI)
+        if self.q is not None:                # outside the margin is allowed while not further out than the joint (leading it back in)
+            out &= ((q < LO) & (q < self.q - 0.005)) | ((q > HI) & (q > self.q + 0.005))
         if np.any(out):
             j = int(np.argmax(out))
             bad.append(f"joint {j + 1} reference {q[j]:+.3f} rad outside {LO[j]:+.3f}..{HI[j]:+.3f} (range minus {G['joint_margin']})")
@@ -310,6 +342,153 @@ class Gate(Node):
         self.jtc_bad = "; ".join(bad)
         if bad and self.state != "TRIPPED":
             self.trip("trajectory: " + "; ".join(bad))
+        elif bad and time.monotonic() - self.t_cancel_tripped > 0.5:   # already TRIPPED: no new trip, but the goal must still stop
+            self.t_cancel_tripped = time.monotonic()
+            self.event("traj_tripped", "bad trajectory reference while TRIPPED: " + "; ".join(bad), force=True, level="error")
+            self.cancel_trajectories()
+
+    # ------------------------------------------------------------------ trajectory goals (whole-path check, then forwarded)
+    def check_trajectory(self, tr):
+        """'' if the trajectory is safe from the joints now, else why not. Sampled every 10 ms as the controller interpolates it
+        (from the current joints to the first point, then point to point: cubic with velocities, linear without)."""
+        if self.q is None:
+            return "no joint state yet"
+        idx = {n: i for i, n in enumerate(tr.joint_names)}
+        if not all(n in idx for n in JN):
+            return f"the trajectory must name all of {', '.join(JN)}"
+        if not tr.points:
+            return "no points"
+        T, Q, V = [0.0], [self.q.copy()], [np.zeros(7)]
+        withvel = True
+        for k, pt in enumerate(tr.points):
+            t = pt.time_from_start.sec + pt.time_from_start.nanosec * 1e-9
+            if len(pt.positions) != len(tr.joint_names):
+                return f"point {k}: {len(pt.positions)} positions for {len(tr.joint_names)} joints"
+            q = np.array([pt.positions[idx[n]] for n in JN])
+            if not np.all(np.isfinite(q)):
+                return f"point {k}: NaN or inf"
+            if t <= T[-1] + 1e-6:
+                if k == 0 and t <= 1e-6 and np.abs(q - self.q).max() < 0.01:
+                    continue                  # a first point at the joints now, at time 0: the controller's own start
+                return f"point {k}: time {t:.3f} s does not increase (from the joints now the first point needs a time > 0)"
+            withvel &= len(pt.velocities) == len(tr.joint_names)
+            T.append(t)
+            Q.append(q)
+            V.append(np.array([pt.velocities[idx[n]] for n in JN]) if len(pt.velocities) == len(tr.joint_names) else np.zeros(7))
+        T, Q, V = np.array(T), np.array(Q), np.array(V)
+        if len(T) < 2:
+            return ""
+        ts = np.append(np.arange(0.0, T[-1], 0.01), T[-1])
+        seg = np.clip(np.searchsorted(T, ts, side="right") - 1, 0, len(T) - 2)
+        h = (T[seg + 1] - T[seg])[:, None]
+        u = ((ts - T[seg])[:, None]) / h
+        if withvel:                           # cubic Hermite, as the controller's spline with positions and velocities
+            h00, h10, h01, h11 = 2 * u ** 3 - 3 * u ** 2 + 1, u ** 3 - 2 * u ** 2 + u, -2 * u ** 3 + 3 * u ** 2, u ** 3 - u ** 2
+            S = h00 * Q[seg] + h10 * h * V[seg] + h01 * Q[seg + 1] + h11 * h * V[seg + 1]
+        else:
+            S = Q[seg] + u * (Q[seg + 1] - Q[seg])
+        lo_ok = np.minimum(LO, self.q - 0.005)        # outside the margin only where the joint already is (leading it back in)
+        hi_ok = np.maximum(HI, self.q + 0.005)
+        bad = (S < lo_ok) | (S > hi_ok)
+        if bad.any():
+            i, j = np.argwhere(bad)[0]
+            return f"joint {j + 1} at {S[i, j]:+.3f} rad at t {ts[i]:.2f} s, outside {LO[j]:+.3f}..{HI[j]:+.3f} (range minus {G['joint_margin']})"
+        if len(ts) > 1:
+            vel = np.abs(np.diff(S, axis=0)) / np.maximum(np.diff(ts), 1e-6)[:, None] / VMAX
+            if vel.max() > G["joint_speed_fraction"]:
+                i, j = np.unravel_index(int(np.argmax(vel)), vel.shape)
+                return (f"joint {j + 1} at {vel[i, j] * VMAX[j]:.2f} rad/s at t {ts[i]:.2f} s, above {G['joint_speed_fraction']:.0%} "
+                        f"of {VMAX[j]:.2f}")
+        if self.fk is not None:
+            d_arm = float(np.linalg.norm(self.meas[0] - C.clamp_to_workspace(self.meas[0]))) if self.meas is not None else 0.0
+            for i in sorted(set(range(0, len(ts), 3)) | {len(ts) - 1}):
+                p = self.ref_tcp(S[i])
+                if C.workspace_violation(p):
+                    d = float(np.linalg.norm(p - C.clamp_to_workspace(p)))
+                    if d > 0.005 and d > d_arm + 0.001:
+                        return f"TCP {np.round(p, 3).tolist()} at t {ts[i]:.2f} s is {d * 1000:.0f} mm outside the workspace ({C.workspace_violation(p)})"
+        return ""
+
+    def cancel_traj(self, gh):
+        f = self.fwd.get(bytes(gh.goal_id.uuid))
+        if f is not None:
+            f.cancel_goal_async()
+        return CancelResponse.ACCEPT
+
+    async def execute_traj(self, gh):
+        R = FollowJointTrajectory.Result
+        goal = gh.request
+        self.count["traj_goals"] += 1
+        t0 = time.perf_counter()
+        why = ""
+        if self.active is None or JTC not in self.active:
+            why = f"{JTC} is not active"
+        elif self.state == "TRIPPED":
+            last = goal.trajectory.points[-1] if goal.trajectory.points else None
+            idx = {n: i for i, n in enumerate(goal.trajectory.joint_names)}
+            if last is None or not all(n in idx for n in JN) or \
+                    np.abs(np.array([last.positions[idx[n]] for n in JN]) - C.READY_Q).max() > 0.05:
+                why = "the gate is TRIPPED: only a trajectory to READY_Q (homing, 08) is accepted"
+        if not why:
+            why = self.check_trajectory(goal.trajectory)
+        self.traj_check_ms = round((time.perf_counter() - t0) * 1000, 2)
+        if why:
+            self.count["traj_refused"] += 1
+            self.event("traj_refused", why, force=True, level="warn")
+            gh.abort()
+            return R(error_code=R.INVALID_GOAL, error_string="safety gate: " + why)
+        self.event("traj_goal", f"{len(goal.trajectory.points)} points checked in {self.traj_check_ms} ms: forwarded", force=True)
+        if not self.jtc_ac.server_is_ready():
+            gh.abort()
+            return R(error_code=R.INVALID_GOAL, error_string=f"safety gate: {JTC} action server not ready")
+        fh = await self.jtc_ac.send_goal_async(goal, feedback_callback=lambda f: gh.publish_feedback(f.feedback))
+        if not fh.accepted:
+            gh.abort()
+            return R(error_code=R.INVALID_GOAL, error_string=f"safety gate: {JTC} rejected the goal")
+        key = bytes(gh.goal_id.uuid)
+        self.own_goals.add(bytes(fh.goal_id.uuid))
+        self.fwd[key] = fh
+        if gh.is_cancel_requested:
+            fh.cancel_goal_async()
+        res = await fh.get_result_async()
+        self.fwd.pop(key, None)
+        if res.status == GoalStatus.STATUS_SUCCEEDED:
+            gh.succeed()
+        elif res.status == GoalStatus.STATUS_CANCELED:
+            gh.canceled()
+        else:
+            gh.abort()
+        return res.result
+
+    def on_jtc_status(self, m):
+        now = time.monotonic()
+        live = set()
+        for st in m.status_list:
+            u = bytes(st.goal_info.goal_id.uuid)
+            if st.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING) and u not in self.own_goals:
+                live.add(u)
+                self.seen_goals.setdefault(u, now)
+        self.seen_goals = {u: t for u, t in self.seen_goals.items() if u in live}
+
+    def watch_bypass(self):
+        """A goal executing on the trajectory controller that the gate did not forward (0.3 s grace: its accept can arrive before
+        ours), or a publisher on the controller's trajectory topic: that path skips the whole-path check."""
+        now = time.monotonic()
+        late = [u for u, t in self.seen_goals.items() if now - t > 0.3 and u not in self.own_goals]
+        if late:
+            self.count["traj_bypass"] += 1
+            self.seen_goals.clear()
+            why = f"a trajectory goal was sent straight to /{JTC}, not through /safety_gate/follow_joint_trajectory"
+            if self.state == "TRIPPED":
+                self.event("traj_bypass", why + ": cancelled", force=True, level="error")
+                self.cancel_trajectories()
+            else:
+                self.trip(why)
+        pubs = [i.node_namespace.rstrip('/') + '/' + i.node_name for i in self.get_publishers_info_by_topic(f"/{JTC}/joint_trajectory")]
+        if pubs:
+            self.trip(f"{', '.join(pubs)} publishes on /{JTC}/joint_trajectory: that bypasses the trajectory check")
+            if self.state == "TRIPPED" and self.active is not None and JTC in self.active:
+                self.cancel_trajectories()
 
     def sane_frame(self, frame):
         return frame in ("", C.BASE_FRAME, "/" + C.BASE_FRAME)
@@ -630,7 +809,8 @@ class Gate(Node):
 
     def publish_status(self):
         s = dict(state=self.state, reason=self.reason, counts=self.count, stiffness=self.k, max_dq_frac=round(self.max_dq_frac, 3),
-                 active=sorted(self.active & (set(CRISP) | {JTC})) if self.active is not None else None)
+                 active=sorted(self.active & (set(CRISP) | {JTC})) if self.active is not None else None,
+                 traj_check_ms=self.traj_check_ms)
         if self.meas is not None:
             s["tcp"] = np.round(self.meas[0], 4).tolist()
         if self.out is not None and self.raw is not None:

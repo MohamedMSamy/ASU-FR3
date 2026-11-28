@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """08_home.py  --  move the arm to the "ready" joint configuration (READY_Q in lab_config.py).
 
-Switches to the joint_trajectory_controller and sends one joint trajectory to READY_Q
+Switches to the joint_trajectory_controller and sends one joint trajectory to READY_Q through the safety gate (it checks the path first)
 (same thing crisp_py's robot.home() does, minus its controller-list lookup).  Run it before the Cartesian tests on the REAL arm, because the controller's
 nullspace pulls the elbow towards this configuration and the Cartesian scripts assume it.
 
@@ -35,7 +35,7 @@ def main() -> None:
     a = ap.parse_args()
 
     # controller=None: robot.home() switches to the joint_trajectory_controller itself
-    with L.session(a, "08_home.py", controller=None, allow_tripped=True) as (r, lg):   # the trajectory controller is not behind the gate: 08 must bring the arm back in while the gate is TRIPPED
+    with L.session(a, "08_home.py", controller=None, allow_tripped=True) as (r, lg):   # 08 must bring the arm back in while the gate is TRIPPED (the gate accepts only homing then)
         q = np.asarray(r.joint_values, dtype=float)
         dq = np.abs(C.READY_Q - q)
         T = max(5.0, float(dq.max()) / a.max_joint_speed)
@@ -48,16 +48,12 @@ def main() -> None:
         # Not r.home(): it reads the controller list, which is garbled across ROS distros (see 00_status.py).
         L.ensure_controller(r, "joint_trajectory_controller")
         try:
-            r.joint_trajectory_controller_client.send_joint_config(
-                list(C.JOINT_NAMES), [float(x) for x in C.READY_Q], T, blocking=True)
+            L.send_trajectory(r, C.READY_Q, T)       # through the safety gate (whole path checked first)
         except KeyboardInterrupt:
-            # The trajectory goal lives in the controller: without this the arm would carry on to home after the script is gone.
-            # A new goal to where the arm is NOW replaces it.
-            print("\n[lab] interrupted: stopping the trajectory here.")
-            r.joint_trajectory_controller_client.send_joint_config(
-                list(C.JOINT_NAMES), [float(x) for x in r.joint_values], 1.0, blocking=False)
-            time.sleep(1.2)
+            print("\n[lab] interrupted: the trajectory was cancelled, the arm stops here.")   # send_trajectory cancels the goal
             raise
+        except RuntimeError as exc:
+            raise SystemExit(f"[lab] home refused: {exc}")
         L.hold(r)
         pose = r.end_effector_pose
         if a.no_settle:

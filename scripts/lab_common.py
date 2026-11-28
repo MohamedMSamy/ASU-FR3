@@ -182,6 +182,54 @@ def hold(r) -> None:
         r._lab_gate_check = prev
 
 
+GATE_TRAJ_ACTION = "/safety_gate/follow_joint_trajectory"
+
+
+def send_trajectory(r, q_goal, T: float, timeout: float = 10.0) -> None:
+    """Move the joints to q_goal in T seconds on the joint_trajectory_controller, THROUGH the safety gate (it checks the whole path
+    first; a goal sent straight to the controller trips the gate). Blocks until done. Ctrl-C cancels the goal: the arm stops where it
+    is. Raises RuntimeError with the gate's reason if the goal is refused."""
+    if FAKE:
+        r.home(np.asarray(q_goal, dtype=float))
+        return
+    from builtin_interfaces.msg import Duration
+    from control_msgs.action import FollowJointTrajectory
+    from rclpy.action import ActionClient
+    from trajectory_msgs.msg import JointTrajectoryPoint
+    ac = getattr(r, "_lab_traj_ac", None)
+    if ac is None:                      # one client per session, kept (removing entities while crisp_py spins its node is unsafe)
+        ac = r._lab_traj_ac = ActionClient(r.node, FollowJointTrajectory, GATE_TRAJ_ACTION)
+    if not ac.wait_for_server(timeout_sec=timeout):
+        raise RuntimeError(f"no {GATE_TRAJ_ACTION}: is the safety gate running? (./fr3 gate {C.MODE})")
+    g = FollowJointTrajectory.Goal()
+    g.trajectory.joint_names = list(C.JOINT_NAMES)
+    pt = JointTrajectoryPoint()
+    pt.positions = [float(x) for x in q_goal]
+    pt.velocities = [0.0] * len(C.JOINT_NAMES)
+    pt.time_from_start = Duration(sec=int(T), nanosec=int((T - int(T)) * 1e9))
+    g.trajectory.points = [pt]
+
+    def wait(fut, t):
+        t0 = time.monotonic()
+        while not fut.done():
+            if time.monotonic() - t0 > t:
+                raise RuntimeError(f"no answer from {GATE_TRAJ_ACTION} within {t:.0f} s")
+            time.sleep(0.01)
+        return fut.result()
+
+    gh = wait(ac.send_goal_async(g), timeout)
+    if not gh.accepted:
+        raise RuntimeError("the safety gate rejected the trajectory goal")
+    try:
+        res = wait(gh.get_result_async(), T + 30.0)
+    except KeyboardInterrupt:
+        gh.cancel_goal_async()          # the controller stops where the arm is
+        time.sleep(1.0)
+        raise
+    if res.result.error_code != 0 or res.status != 4:   # 4 = STATUS_SUCCEEDED
+        raise RuntimeError(res.result.error_string or f"trajectory ended with status {res.status}, error code {res.result.error_code}")
+
+
 def settle_target(r, pose=None, secs: float = 1.0) -> None:
     """Publish `pose` (default: the current pose) as the Cartesian target repeatedly for `secs` seconds.
 
