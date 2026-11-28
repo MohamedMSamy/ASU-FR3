@@ -234,14 +234,17 @@ void MuJoCoSimulator::startSimNode()
     mk_pub = sim_node->create_publisher<visualization_msgs::msg::MarkerArray>("/mujoco/object_markers", 10);
     mk_timer = sim_node->create_wall_timer(std::chrono::milliseconds(33), [this]() {
       visualization_msgs::msg::MarkerArray arr;
-      const auto stamp = sim_node->now();
       std::lock_guard<std::mutex> lock(obj_mutex);
       for (size_t i = 0; i < mk_geom.size(); ++i)
       {
         const int g = mk_geom[i];
         const double * sz = m->geom_size + 3 * g;
         visualization_msgs::msg::Marker k;
-        k.header.stamp = stamp;
+        // stamp 0 = "the latest transform": stamped with now, the marker was always a few ms newer than the newest object pose on
+        // /tf, so RViz could not place it at that time and dropped it now and then (the peg flickered, 2026-11-28). frame_locked:
+        // RViz moves it with its frame every frame, not only when a new marker array arrives.
+        k.header.stamp = builtin_interfaces::msg::Time();
+        k.frame_locked = true;
         k.header.frame_id = mk_frame[i];
         k.ns = mk_frame[i] == "base" ? "world" : mk_frame[i];
         k.text = mk_text[i];

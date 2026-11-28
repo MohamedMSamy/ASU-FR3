@@ -35,6 +35,13 @@ MODELS = os.path.join(ROOT, "models")
 ROBOT_OUT, SCENE_OUT = "fr3_play.xml", "scene_play.xml"
 SPACING = 0.10   # m between objects: the open hand spans about 10 cm across its fingers; at 6 cm it tipped the neighbour over
 
+# Contact of the table and the objects: stiff (time constant 0.002 s = 2 physics steps, the shortest MuJoCo allows stably). With
+# MuJoCo's default (0.02) a 50 g peg pressed by the arm sank 0.8 mm per newton into the table, tilted up to 50 deg, pried the fingers
+# open and went through the 2 cm table at 35 N (2026-11-28); with 0.002 it stays on the table top up to the grip's limit (2 pads x
+# friction 1 x 20 N = 40 N, where it slides in the hand, as it should).
+CONTACT = 'solref="0.002 1" solimp="0.95 0.99 0.001"'
+TABLE_HALF = 0.025   # m: a 5 cm slab under the table top (was 1 cm half: a hard push could tunnel through)
+
 # name: (geom type, MuJoCo size (half sizes / radius, half height), height above the table of its centre, mass kg, inertia, rgba)
 OBJECTS = {
     "peg":   ("cylinder", "0.006 0.03",          0.03,  0.05, "2e-5 2e-5 2e-6", "0.2 0.6 0.9 1"),
@@ -72,10 +79,10 @@ def main():
         z = a.table_top + h
         bodies.append(f'    <body name="{name}" pos="{a.x} {y:.3f} {z:.4f}"><freejoint name="{name}_free"/>'
                       f'<inertial pos="0 0 0" mass="{mass}" diaginertia="{inertia}"/>'
-                      f'<geom type="{typ}" size="{size}" condim="4" friction="{a.friction} 0.02 0.0001" rgba="{rgba}"/></body>')
+                      f'<geom type="{typ}" size="{size}" condim="4" friction="{a.friction} 0.02 0.0001" {CONTACT} rgba="{rgba}"/></body>')
         keys.append(f"{a.x} {y:.3f} {z:.4f} 1 0 0 0")
-    table = (f'    <geom name="play_table" type="box" pos="{a.x} 0 {a.table_top - 0.01:.4f}" size="0.06 {half_w:.3f} 0.01" '
-             f'rgba="0.6 0.4 0.2 1"/>')
+    table = (f'    <geom name="play_table" type="box" pos="{a.x} 0 {a.table_top - TABLE_HALF:.4f}" size="0.06 {half_w:.3f} {TABLE_HALF}" '
+             f'{CONTACT} rgba="0.6 0.4 0.2 1"/>')
 
     # the robot is included first, so the objects' qpos come after the robot's in the start pose
     robot, k = re.subn(r'(<key name="home" qpos="[^"]*)"', lambda mm: mm.group(1) + "  " + "  ".join(keys) + '"', robot, count=1)
