@@ -61,7 +61,7 @@ from geometry_msgs.msg import Point  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
 G = dict(C.GATE)      # live copy: TIGHTER values may be set with ros2 param set /safety_gate <name> <value> (never looser than lab_config)
-TUNABLE = ("max_lead_pos", "max_lead_rot", "max_lin_speed", "max_ang_speed", "max_joint_lead", "joint_speed_fraction")
+TUNABLE = ("max_lead_pos", "max_lead_rot", "max_lin_speed", "max_ang_speed", "max_lin_decel", "max_joint_lead", "joint_speed_fraction")
 CTRL = "/" + C.CARTESIAN_CONTROLLER
 K_NAMES = [f"task.k_pos_{a}" for a in "xyz"] + [f"task.k_rot_{a}" for a in "xyz"]
 JN = C.JOINT_NAMES
@@ -93,6 +93,7 @@ class Gate(Node):
         self.mode = os.environ.get("CRISP_LAB_MODE", "sim")
         self.state, self.reason = "HOLD", "starting"
         self.raw = None             # last valid raw target (pos, Rotation, time)
+        self.v_raw = np.zeros(3)    # the raw target's velocity, estimated per message (the braking follower uses it)
         self.raw_j = None           # last valid raw joint target (q, time)
         self.out = None             # last output target (pos, Rotation)
         self.meas = None            # measured TCP (pos, Rotation, time)
@@ -248,7 +249,7 @@ class Gate(Node):
             self.trip(f"joint {j + 1} at {self.q[j]:+.3f} rad, within {G['joint_trip_margin']} rad of its range "
                       f"{RANGE_LO[j]:+.3f}..{RANGE_HI[j]:+.3f} (bring it back with 08)")
         self.over = np.where(frac > G["joint_speed_fraction"], self.over + 1, 0)
-        if np.any(self.over >= 3):
+        if np.any(self.over >= 3) and self.q_armed and self.ws_armed:   # armed once the state was valid (start-up: see the plugin fix)
             j = int(np.argmax(frac))
             self.trip(f"joint {j + 1} at {self.dq[j]:+.2f} rad/s, above {G['joint_speed_fraction']:.0%} of its limit {VMAX[j]:.2f} "
                       "(the controller is going unstable)")
@@ -327,7 +328,18 @@ class Gate(Node):
             self.count["dropped"] += 1
             self.event("dropped", f"target_pose: {why}", level="warn")
             return
-        self.raw = (v[:3], Rotation.from_quat(v[3:]), time.monotonic())
+        now = time.monotonic()
+        if self.raw is not None and now - self.raw[2] > 1e-3:   # the target's own velocity, per MESSAGE (a 50 Hz stream seen by a 100 Hz
+            vr = (v[:3] - self.raw[0]) / (now - self.raw[2])      # tick looks like 0 / 2v; per message it is v)
+            if np.linalg.norm(vr) > 1.5 * G["max_lin_speed"] or now - self.raw[2] > 0.2:
+                vr = np.zeros(3)                                  # a jump (or the first message after a pause): the target now stands still
+            if np.linalg.norm(v[:3] - self.raw[0]) < 1e-6:
+                self.v_raw = np.zeros(3)                          # the same position again: stopped NOW (a fading estimate overshot by 6 mm)
+            else:
+                self.v_raw = 0.5 * self.v_raw + 0.5 * vr
+        else:
+            self.v_raw = np.zeros(3)
+        self.raw = (v[:3], Rotation.from_quat(v[3:]), now)
 
     def on_target_joint(self, m):
         idx = {n: i for i, n in enumerate(m.name)}
@@ -377,6 +389,7 @@ class Gate(Node):
         if self.out is None:                  # engage: start from the measured pose, then ramp
             self.out = (self.meas[0].copy(), self.meas[1])
             self.t_out = now
+
         dt = float(np.clip(now - (self.t_out or now), 0.001, 0.05))
         self.t_out = now
         limits = []
@@ -389,11 +402,24 @@ class Gate(Node):
                        f"({C.workspace_violation(self.raw[0])})", level="warn")
         rot = self.raw[1]
 
-        step = tgt - self.out[0]
-        smax = G["max_lin_speed"] * dt
-        if np.linalg.norm(step) > smax:
-            tgt = self.out[0] + unit(step) * smax
+        # Position follower with braking (2026-11-28): follow the target's own velocity, and close the remaining gap no faster than the
+        # output can stop at max_lin_decel. A target that stands still (a clamped edge, a jump) is reached decelerating instead of at
+        # full speed: at 0.45 m/s and 300 N/m that full-speed arrival made the arm overshoot an edge by 15 mm and trip the gate.
+        vmax, adec = G["max_lin_speed"], G["max_lin_decel"]
+        v_tgt = self.v_raw if ("workspace" not in limits and now - self.raw[2] < 0.06) else np.zeros(3)   # clamped or no fresh message: still
+        e = tgt - self.out[0]
+        d = float(np.linalg.norm(e))
+        v = v_tgt + unit(e) * min(vmax, float(np.sqrt(2.0 * adec * d)))
+        if np.linalg.norm(v) > vmax:
+            v = unit(v) * vmax
+        step = v * dt
+        if float(np.linalg.norm(step)) >= d:
+            step = e                                       # never run ahead of the newest target received (no prediction past it):
+                                                           # a target that stops dead is then never overshot
+        new = C.clamp_to_workspace(self.out[0] + step)     # the output never leaves the workspace, braking or not
+        if float(np.linalg.norm(tgt - new)) > 0.001:
             limits.append("speed")
+        tgt = new
         rot, lim = toward(self.out[1], rot, G["max_ang_speed"] * dt)
         if lim:
             limits.append("speed")

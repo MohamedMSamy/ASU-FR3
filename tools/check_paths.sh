@@ -5,6 +5,7 @@
 #     the inner radius (02); straight moves (15) past the outer radius, the top, the floor, an azimuth edge, and past only the reach sphere
 #   runs:     a circle fully inside (03); a move inward from an arm resting a few mm outside after a gate clamp (the start slack)
 #   refused:  a move further out from that position
+# Every point comes from WORKSPACE (tools/ws_points.py), so the test follows the workspace whatever its numbers.
 # Starts its own stack (FR3_PROJECT asu-fr3-paths, ROS_DOMAIN_ID 88: never the default one). About 4 minutes.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 export FR3_PROJECT=asu-fr3-paths ROS_DOMAIN_ID=88
@@ -26,22 +27,28 @@ for i in $(seq 1 40); do sleep 4; timeout 20 ./fr3 run sim 00 >/dev/null 2>&1 &&
 ./fr3 setk sim 300 15 >/dev/null 2>&1
 ./fr3 run sim 15 --xyz 0.40 0 0.45 --down --activate --yes >/dev/null 2>&1
 
+P() { python3 tools/ws_points.py "$@"; }
+echo "workspace: $(P show)"
 echo "refused before moving"
-try refuse "03 circle through the inner radius (0.5 m wide at 0.40)" 03 --shape circle --width 0.5
-printf "0.25, -0.14, 0.45\n0.25, 0.14, 0.45\n" > "$WP"      # both at r 0.287 (inside); the line between them passes r 0.25 (inside the inner radius)
+try refuse "03 circle through the inner radius (0.30 m at $(P circle_center))" 03 --shape circle --center $(P circle_center) --width 0.30
+printf "%s\n%s\n" "$(P chord_a | tr ' ' ',')" "$(P chord_b | tr ' ' ',')" > "$WP"    # both just inside the inner radius; their line cuts 3 cm inside it
 try refuse "02 two inside waypoints, the line between them cuts the inner radius" 02 --file check_paths_wp.csv --no-return
-try refuse "15 past the outer radius (x 0.80)"            15 --xyz 0.80 0 0.40 --down
-try refuse "15 past the top (z 0.80)"                     15 --xyz 0.40 0 0.80 --down
-try refuse "15 past the floor (z 0.02)"                   15 --xyz 0.45 0 0.02 --down
-try refuse "15 past an azimuth edge (y 0.45 at x 0.10)"    15 --xyz 0.10 0.45 0.45 --down
-try refuse "15 past only the reach sphere (0.72, 0, 0.72)" 15 --xyz 0.72 0 0.72 --down
+try refuse "15 past the outer radius ($(P outer_out))"     15 --xyz $(P outer_out) --down
+try refuse "15 past the top ($(P top_out))"                15 --xyz $(P top_out) --down
+try refuse "15 past the floor ($(P floor_out))"            15 --xyz $(P floor_out) --down
+try refuse "15 past an azimuth edge ($(P az_out))"         15 --xyz $(P az_out) --down
+if [ "$(P reach_out)" != none ]; then try refuse "15 past only the reach sphere ($(P reach_out))" 15 --xyz $(P reach_out) --down
+else echo "  (the reach sphere never binds inside this workspace: no reach-only point)"; fi
 
 echo "runs"
-try run "03 circle fully inside (0.10 m at 0.45)" 03 --shape circle --center 0.45 0 0.45 --width 0.10 --speed 0.05
-./fr3 run sim 15 --xyz 0.40 0 0.45 --down --yes >/dev/null 2>&1
-echo "start slack: the gate clamps a target at x 0.25 to the inner radius; the arm rests a few mm outside"
-./fr3 ros2 sim topic pub -w 0 -r 50 -t 200 /target_pose geometry_msgs/msg/PoseStamped "{header: {frame_id: base}, pose: {position: {x: 0.25, y: 0.0, z: 0.45}, orientation: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}}" >/dev/null 2>&1
+try run "03 circle fully inside (0.10 m at $(P inside_center))" 03 --shape circle --center $(P inside_center) --width 0.10 --speed 0.05
+./fr3 run sim 15 --xyz $(P ready) --down --yes >/dev/null 2>&1
+echo "start slack: the gate clamps a target 3 cm inside the inner radius to it; the arm rests a few mm outside"
+R() { ./fr3 ros2 sim "$@" 2>/dev/null; }
+R param set /safety_gate max_lin_speed 0.10 >/dev/null   # approach the edge slowly: at 300/15 a fast approach overshoots it by up to 19 mm (sim, 2026-11-28) and trips the gate
+./fr3 ros2 sim topic pub -w 0 -r 50 -t 300 /target_pose geometry_msgs/msg/PoseStamped "{header: {frame_id: base}, pose: {position: $(P inner_out --yaml), orientation: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}}" >/dev/null 2>&1
+R param set /safety_gate max_lin_speed "$(python3 -c "import sys; sys.path.insert(0, 'config'); import lab_config as C; print(C.GATE['max_lin_speed'])")" >/dev/null
 sleep 1; echo "  TCP $(tcp)"
-try refuse "15 further out from there (x 0.26)" 15 --xyz 0.26 0 0.45 --down
-try run "15 inward from there (x 0.35)" 15 --xyz 0.35 0 0.45 --down
+try refuse "15 further out from there ($(P inner_further))" 15 --xyz $(P inner_further) --down
+try run "15 inward from there ($(P ready))" 15 --xyz $(P ready) --down
 echo "== $ok passed, $bad failed"

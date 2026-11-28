@@ -34,7 +34,9 @@ for i in $(seq 1 40); do sleep 4; timeout 20 ./fr3 run sim 00 >/dev/null 2>&1 &&
 ./fr3 run sim 15 --xyz 0.40 0 0.45 --down --activate --yes >/dev/null 2>&1
 
 echo "E1 08 from an arm resting outside the workspace"
-R topic pub -w 0 -r 50 -t 200 /target_pose geometry_msgs/msg/PoseStamped "{header: {frame_id: base}, pose: {position: {x: 0.25, y: 0.0, z: 0.45}, orientation: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}}" >/dev/null
+R param set /safety_gate max_lin_speed 0.10 >/dev/null   # approach the edge slowly: at 300/15 a fast approach overshoots it by up to 19 mm (sim, 2026-11-28) and trips the gate
+R topic pub -w 0 -r 50 -t 300 /target_pose geometry_msgs/msg/PoseStamped "{header: {frame_id: base}, pose: {position: $(python3 tools/ws_points.py inner_out --yaml), orientation: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}}" >/dev/null   # 3 cm inside the inner radius (from WORKSPACE)
+R param set /safety_gate max_lin_speed "$(python3 -c "import sys; sys.path.insert(0, 'config'); import lab_config as C; print(C.GATE['max_lin_speed'])")" >/dev/null
 sleep 1; p=$(tcp); echo "  TCP $p (r $(python3 -c "import math; v=list(map(float,'$p'.split())); print(round(math.hypot(v[0], v[1]), 4))"))"
 t0=$(trips); ./fr3 run sim 08 --yes >/dev/null 2>&1; rc=$?; q=$(jq); e=$(home_err "$q"); t1=$(trips); echo "  08 rc $rc, home error $e deg, trips $t0 -> $t1; gate $(state)"
 res "$([ $rc -eq 0 ] && [ "$t0" = "$t1" ] && python3 -c "print(1 if $e < 1.0 else 0)")" "08 homed from outside, no trip"

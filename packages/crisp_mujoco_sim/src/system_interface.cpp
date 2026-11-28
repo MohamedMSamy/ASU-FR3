@@ -6,6 +6,7 @@
 #include <memory>
 #include <rclcpp/clock.hpp>
 #include <rclcpp/logging.hpp>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -94,8 +95,17 @@ Simulator::CallbackReturn Simulator::on_init(const hardware_interface::HardwareI
       return Simulator::CallbackReturn::ERROR;
     }
 
+    // initial_value is a STRING ("-0.785"): .at(0) took its first character, so the joints started at 48, 45, 48, 45, 48, 49, 48
+    // ('0', '-', '0', '-', '0', '1', '0'). A controller activated before the simulator's first state latched that as its hold
+    // position and drove every joint to its limit: the "rare bad launch" (EDGE_CASES 1.7, found 2026-11-28).
     if (!(joint.state_interfaces[0].initial_value.empty())) {
-      m_positions[joint_idx] = joint.state_interfaces[0].initial_value.at(0);
+      try {
+        m_positions[joint_idx] = std::stod(joint.state_interfaces[0].initial_value);
+      } catch (const std::exception & e) {
+        RCLCPP_ERROR(rclcpp::get_logger("Simulator"), "Joint '%s': initial position '%s' is not a number; using 0",
+                     joint.name.c_str(), joint.state_interfaces[0].initial_value.c_str());
+        m_positions[joint_idx] = 0.0;
+      }
     }
     joint_idx++;
   }

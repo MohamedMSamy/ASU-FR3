@@ -593,7 +593,7 @@ Commands:
 | It does | Limit |
 |---|---|
 | moves a target outside the workspace to its edge | `WORKSPACE` |
-| turns a jump into a ramp | 0.30 m/s, 1.0 rad/s |
+| turns a jump into a ramp | 0.45 m/s (the fastest profile, `heat_hard`), 1.0 rad/s |
 | keeps the target near the hand | 5 cm, 0.35 rad |
 | drops NaN, a bad quaternion or another frame than `base` | |
 | keeps the controllers' targets at the measured arm while only the trajectory controller runs, so switching to an impedance controller never jumps | |
@@ -722,7 +722,7 @@ Two switches in the model file's `<custom>` block, read by the simulator: `link_
 
 | Limit | `sim` and `real` | `heat` (only `19_heat_cycle.py`) |
 |---|---|---|
-| workspace (`WORKSPACE`) | radius 0.28 to 0.747 m around the base axis, azimuth -73.9 to +67.6°, z 0.033 to 0.771 m, at most 0.802 m from the shoulder (0, 0, 0.333) | the same |
+| workspace (`WORKSPACE`) | a radius range around the base axis (`r_min`, `r_max`), an azimuth range, a z range, and at most `reach` from the shoulder; the numbers in use: `python3 tools/ws_points.py show`. The tests and the lab-day checks compute their points from it (`tools/ws_points.py`), so it can be tuned freely | the same |
 | default target speed `lin_speed` | 0.05 m/s | 0.25 m/s |
 | default rotation speed `ang_speed` | 0.25 rad/s | 0.45 rad/s |
 | speed cap `max_lin_speed` | 0.10 m/s | 0.30 m/s |

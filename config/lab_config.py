@@ -180,8 +180,10 @@ STIFFNESS_CEILING = dict(scripts=(900.0, 60.0), vr=(900.0, 30.0))
 GATE = dict(
     max_lead_pos=0.05,       # m: target at most this far from the measured TCP (force <= k_pos x 0.05: 45 N at 900, 15 N at 300)
     max_lead_rot=0.35,       # rad: the same for the orientation (the controller clips at 0.5)
-    max_lin_speed=0.30,      # m/s: the output target moves at most this fast (any step becomes a ramp); scripts cap at 0.10 themselves
+    max_lin_speed=0.45,      # m/s: the output target moves at most this fast (any step becomes a ramp). 0.45 = the fastest profile
+                             # (heat_hard; Mohamed 2026-11-28): at 0.30 it throttled heat_hard and script 19's lag guard stopped it
     max_ang_speed=1.0,       # rad/s
+    max_lin_decel=1.5,       # m/s^2: the output slows down at most this hard as it reaches a target that stands still (no full-speed arrival)
     max_joint_lead=0.25,     # rad: joint target at most this far from the measured joint
     joint_margin=0.10,       # rad: joint targets kept this far inside the joint range (HEAT_GUARD joint_lower/upper)
     joint_speed_fraction=0.70,   # TRIP when |dq| of any joint passes this fraction of its limit (HEAT_GUARD joint_speed_limit), 3 samples
@@ -294,6 +296,10 @@ def _check_limits():
     for k, v in GATE.items():
         if isinstance(v, (int, float)) and not v > 0:
             bad.append(f"GATE['{k}'] {v} must be > 0")
+    fastest = max(lim["max_lin_speed"] for lim in LIMITS.values())
+    if GATE["max_lin_speed"] < fastest:
+        bad.append(f"GATE['max_lin_speed'] {GATE['max_lin_speed']} is below the fastest LIMITS profile ({fastest} m/s): the gate would throttle "
+                   "it and the script's own lag guard would stop it")
     if not 0.0 < GATE["joint_speed_fraction"] <= 1.0:
         bad.append(f"GATE['joint_speed_fraction'] {GATE['joint_speed_fraction']} must be in (0, 1]")
     lo, hi = np.asarray(HEAT_GUARD["joint_lower"]), np.asarray(HEAT_GUARD["joint_upper"])
