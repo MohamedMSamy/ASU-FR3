@@ -400,7 +400,10 @@ class Logger:
             + ["err_x_mm", "err_y_mm", "err_z_mm", "err_rx_deg", "err_ry_deg", "err_rz_deg"]
             + ["f_x_N", "f_y_N", "f_z_N", "m_x_Nm", "m_y_Nm", "m_z_Nm"]
             + [f"q{i}" for i in range(1, 8)] + [f"dq{i}" for i in range(1, 8)]
-            + [f"tau_meas{i}" for i in range(1, 8)])
+            + [f"tau_meas{i}" for i in range(1, 8)]
+            + [f"tgt_q{i}" for i in range(1, 8)])
+    # tgt_qN (2026-11-30): the joint target the script has set (crisp_py's target_joint, what it republishes at 50 Hz), NaN while none
+    # is set; on the main log's clock, so joint tests can be replayed offline with exact target timing (optimizer/README.md).
     # Besides COLS the file gets every column `./fr3 rec` records (tau_cmdN, cmd_limitedN, cycles_/missed_<controller>, ...): same names, see lab_columns.py
 
     def __init__(self, r, name: str, script: str = "", extra_meta: dict | None = None):
@@ -458,6 +461,10 @@ class Logger:
         except Exception:  # noqa: BLE001
             return None
         tau = getattr(r, "_lab_effort", np.full(7, np.nan))
+        try:
+            tq = np.asarray(r.target_joint, dtype=float).reshape(7)
+        except Exception:  # noqa: BLE001  (no joint target set yet)
+            tq = np.full(7, np.nan)
         stamp, self._snap = self.tap.snapshot() if self.tap is not None else (None, {})
         if self.vr is not None:
             self._snap = {**self._snap, **dict(zip(self.vr.columns, self.vr.snapshot()))}
@@ -477,7 +484,7 @@ class Logger:
                 + list(tgt.position) + list(tgt.orientation.as_quat())
                 + [pos_err, ang_err, down_angle_deg(cur.orientation)]
                 + list(dp) + list(dr) + fm
-                + list(q) + list(dq) + list(tau))
+                + list(q) + list(dq) + list(tau) + list(tq))
 
     def _run(self) -> None:
         period = 1.0 / C.LOG_HZ
