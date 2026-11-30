@@ -37,7 +37,7 @@ Notation: `[mode]` is optional and is one of `sim` (the simulated arm in MuJoCo,
 | `./fr3 monitor [mode] [--once]`                                        | live dashboard in a second terminal: the safety gate, forces, joint torques, errors, who publishes the targets. `--once` prints one frame as text and exits |
 | `./fr3 setk [mode] <k_pos> <k_rot>`                                    | changes the Cartesian stiffness live, for example `./fr3 setk 300 15` (k_pos in N/m, k_rot in N m/rad). Refuses more than the ceiling in `config/lab_config.py` (900 and 60; VR 30). Lost when the stack restarts |
 | `./fr3 gate [mode] [status\|reset]`                                    | the safety gate (section 4): its state and counters, or clear a trip                                                                                                                                                         |
-| `./fr3 gripper [mode] [open\|close\|toggle\|move W\|status] [options]` | Franka Hand. No argument = toggle. The default mode is **real**; in the sim it needs a model with fingers (v5, section 6). Options: section 3, script 16 |
+| `./fr3 gripper [mode] [open\|close\|toggle\|move W\|status] [options]` | Franka Hand. No argument = toggle. The default mode is **real**; in the sim the default model (v8f) has the hand (section 6). Options: section 3, script 16 |
 | `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]` | Quest 2 teleop, section 4                                                                                                                                                                                                     |
 | `./fr3 scale [mode] --pos S --rot S`                                   | changes the VR scales while `./fr3 vr` runs                                                                                                                                                                                   |
 | `./fr3 rec [mode] NAME SECONDS [--period S] [--mean]` | records the controller's 1 kHz stream (joint positions, speeds and torques, the pose and its error, missed cycles) to `data/logs/NAME_<mode>_<time>_intro.csv`. It writes while recording, so SECONDS can be as long as the session; Ctrl+C stops it and keeps everything. `--period S` writes one row every S seconds instead of every millisecond; `--mean` (with `--period`) makes each row the mean of its window and adds the heating columns `tau_rmsN`, `tau_cmd_rmsN`, `dq_absmeanN`. Columns come in a fixed order: `t`, then `qN, dqN, tau_measN` for each joint, then `x,y,z`, the target `des_*`, the error `ex..`, and `roll,pitch,yaw` (degrees, relative to the hand pointing straight down), then the rest, including the target after the safety gate (`safe_pos_*`, `safe_quat_*`) and its state (`gate_state` 0 PASS, 1 LIMITING, 2 HOLD, 3 TRIPPED; `gate_trips`, `gate_clips`, `gate_lead_mm`) |
@@ -465,7 +465,7 @@ Commands:
 
 ### 16: Franka Hand (`16_gripper.py`)
 
-Open, close or toggle the hand (the same as `./fr3 gripper`). It reads the width first, so toggle always does the opposite and open on an open hand does nothing. Works on the real arm, and in the sim with a model that has fingers: `FR3_SCENE=scene_fric_gravcomp_v5.xml ./fr3 up mujoco` (or the play scene, section 4), then `./fr3 gripper mujoco ...`. The default sim model (v4) has no fingers, so every action fails there. The hand closes at the given force without checking what is between the fingers.
+Open, close or toggle the hand (the same as `./fr3 gripper`). It reads the width first, so toggle always does the opposite and open on an open hand does nothing. Works on the real arm and in the sim: the default sim model (v8f) has the fingers and the simulated gripper (`./fr3 gripper mujoco ...`). The hand closes at the given force without checking what is between the fingers.
 
 Commands:
 
@@ -621,7 +621,7 @@ Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspe
 
 **External torque and wrench** (read-only, `real` and `mujoco` modes): `franka_robot_state_broadcaster` publishes about 1000 times a second `/franka_robot_state_broadcaster/external_joint_torques` (JointState, the effort field), `.../external_wrench_in_base_frame` and `.../external_wrench_in_stiffness_frame` (WrenchStamped, the stiffness frame is the TCP). On the real arm it is Franka's own estimate; in the sim it is the load of the contacts on the robot (no noise, bias or filter). In the sim the wrench is the exact contact wrench at the TCP, the moments included; a contact on the arm instead of the hand is still reported as a TCP wrench, as on the real arm.
 
-**Play scene with objects (sim).** `tools/sim_scene.py --objects peg box24 box30 ball` writes `models/scene_play.xml`: model v5 (arm and fingers) with a table and the objects (`--model v3` for v3; run it again to change the scene, `--help` for sizes). Start it with `FR3_SCENE=scene_play.xml ./fr3 up mujoco --rviz`: this replaces the default model (v4, no fingers) for that start. RViz shows the objects; their poses are on `/tf` (`base -> object/<name>`). The table and the objects have stiff contacts: a held peg pressed onto the table stays on its top and slides in the hand at about 40 N (2 pads, friction 1, 20 N grip). The pads' friction coefficient (1) is not measured yet. Pick up the peg:
+**Play scene with objects (sim).** `tools/sim_scene.py --objects peg box24 box30 ball` writes `models/scene_play.xml`: model v8f (the default arm, with fingers) with a table and the objects (`--model v5` or `v3` for those; run it again to change the scene, `--help` for sizes). Start it with `FR3_SCENE=scene_play.xml ./fr3 up mujoco --rviz`: this replaces the default scene (v8f without objects) for that start. RViz shows the objects; their poses are on `/tf` (`base -> object/<name>`). The table and the objects have stiff contacts: a held peg pressed onto the table stays on its top and slides in the hand at about 40 N (2 pads, friction 1, 20 N grip). The pads' friction coefficient (1) is not measured yet. Pick up the peg:
 
 ```bash
 ./fr3 gripper mujoco open
@@ -644,7 +644,7 @@ Copy `.env.example` to `.env`; compose reads it automatically. Every line is opt
 | `ROS_DOMAIN_ID`         | 100 (sim, isaac), 101 (real) | ROS domain                                                                                              |
 | `RMW`                   | cyclone                      | `cyclone` or `fastdds`                                                                                  |
 | `ROS_NETWORK_INTERFACE` | lo                           | network interface for Cyclone                                                                           |
-| `FR3_SCENE`             | set by the mode (sim: v4)    | the MuJoCo scene in `models/`; the scene names the model (section 6)                                    |
+| `FR3_SCENE`             | set by the mode (sim: v8f)   | the MuJoCo scene in `models/`; the scene names the model (section 6)                                    |
 | `CONTROLLERS_FILE`      | set by the mode              | the gains file in `config/`                                                                             |
 | `RVIZ_CONFIG`           | asu_fr3.rviz                 | RViz profile in `config/` (used with `--rviz`)                                                          |
 | `ROBOT_IP`              | 172.16.0.2                   | the real arm's address                                                                                  |
@@ -660,7 +660,7 @@ Which gravity set-up each mode uses is chosen for you: the sim holds the arm up 
 
 | Mode | Scene (`models/`) | Controllers file (`config/`) | Who holds the arm against gravity | `enable_overrun` |
 |---|---|---|---|---|
-| `sim` | `scene_fric_gravcomp_v4.xml` | `controllers.yaml` | the simulator (gravity on, `gravcomp` on every body) | true |
+| `sim` | `scene_fric_gravcomp_v8f.xml` | `controllers.yaml` | the simulator (gravity on, `gravcomp` on every body) | true |
 | `isaac` | `scene_fric_gravity_v1.xml` (only for the `--standin`) | `controllers_gravity.yaml` | the controllers (`use_gravity_compensation: true`) | true |
 | `real` | none (the real arm loads no scene) | `controllers_real.yaml` | libfranka, in the robot | false |
 
@@ -678,24 +678,28 @@ Which gravity set-up each mode uses is chosen for you: the sim holds the arm up 
 
 Not set in the files, so the controller's built-in values apply (from reading the CRISP source): the Cartesian stiffness is clamped at 900 N/m and 60 N m/rad whatever you set, damping is 2 times the square root of the stiffness, `filter.target_pose` is 0.1, and the target error is clipped at 0.1 m and 0.5 rad.
 
-**The MuJoCo models** (`models/`; each scene file includes one model file). Four are kept:
+**The MuJoCo models** (`models/`; each scene file includes one model file):
 
 | Model | Scene | What it is | Used for |
 |---|---|---|---|
-| **v4** | `scene_fric_gravcomp_v4.xml` | the most realistic arm: joints 1 and 4 fitted to the real sine sweeps (friction, damping, rotor inertia), the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (with it the sim shows the real wrist chatter at `k_rot` 60). Physics every 2 ms. Hand welded open, no fingers | **the sim default** |
+| **v8f** | `scene_fric_gravcomp_v8f.xml` | **the sim default since 2026-12-01.** v8's arm with the fingers, pads and working gripper (physics every 1 ms, command delay 2 steps = 2 ms). Scores like v8 against the real runs. Contacts: `impratio` 100, so a gripped object creeps at most about 0.1 mm/s below the grip limit and slips at about 41 N (without `noslip`, which the arm's creeping friction needs) | **the default** (`./fr3 up mujoco`), grasping, the play scene |
+| v8 | `scene_fric_gravcomp_v8.xml` | the arm of v8f without fingers (2 ms step): v7 with the friction, rotor inertia and damping of all seven joints fitted to the real arm's recorded runs (CMA-ES on an offline replay of the stack); friction that creeps near standstill like the real joints (no `noslip`, `solreffriction` 0.01, `solimpfriction` 0.999). 196 of 261 checks against the real runs (v4 190) | arm-only runs, comparisons |
+| v7 | `scene_fric_gravcomp_v7.xml` | v6 with the creeping friction | comparisons |
+| v6 | `scene_fric_gravcomp_v6.xml` | v4 with the friction of joints 1 to 5 from the 2026-11-29 very slow ramps | comparisons |
+| v4 | `scene_fric_gravcomp_v4.xml` | the most realistic arm: joints 1 and 4 fitted to the real sine sweeps (friction, damping, rotor inertia), the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (with it the sim shows the real wrist chatter at `k_rot` 60). Physics every 2 ms. Hand welded open, no fingers | the previous default; sim default** |
 | v5 | `scene_fric_gravcomp_v5.xml` | v4's arm with fingers and pads and a working gripper; physics every 1 ms, so the delay is 2 steps. Same as v4 on the replayed 5-min VR session; it does not show the wrist chatter at `k_rot` 60, so it is not the default yet | grasping: the play scene, `./fr3 gripper mujoco` |
 | v3 | `scene_fric_gravcomp_v3.xml` | v5 without the torque reading and the delay (the first model with fingers) | comparisons only |
 | v1 | `scene_fric_gravcomp_v1.xml`, `scene_fric_gravity_v1.xml`, `scene_fric_v1.xml` | the first friction-tuned arm (one friction level, 2.3 x the real sliding friction) | the Isaac stand-in (`scene_fric_gravity_v1.xml`), old comparisons |
 
-`scene_play.xml` is written by `tools/sim_scene.py` (v5 with a table and objects, section 4). Old experiment models are in `archive/models_old/`. v5 becomes the default once it also shows the wrist chatter; the lab day's sine sweeps measure the real loop delay.
+`scene_play.xml` is written by `tools/sim_scene.py` (v8f with a table and objects, section 4). Old experiment models are in `archive/models_old/`.
 
-v4's joint values (v1 in brackets where different):
+v8f's (and v8's) joint values (v4 in brackets):
 
 | Joint | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
-| `frictionloss` [N m] | 0.61 (0.83) | 0.61 | 1.58 | 0.50 (0.91) | 0.77 | 0.54 | 0.43 |
-| `damping` [N m s/rad] | 4.7 (0.003) | 0.003 | 0.003 | 5.0 (0.003) | 0.003 | 0.003 | 0.003 |
-| `armature` [kg m²] | 0.22 (0.45) | 0.45 | 0.35 | 0.24 (0.35) | 0.06 | 0.06 | 0.06 |
+| `frictionloss` [N m] | 0.70 (0.61) | 0.743 (0.61) | 1.035 (1.58) | 0.876 (0.50) | 0.464 (0.77) | 0.649 (0.54) | 0.352 (0.43) |
+| `damping` [N m s/rad] | 0.64 (4.7) | 1.52 (0.003) | 3.10 (0.003) | 2.79 (5.0) | 1.40 (0.003) | 0.25 (0.003) | 0.14 (0.003) |
+| `armature` [kg m²] | 0.152 (0.22) | 0.69 (0.45) | 0.264 (0.35) | 0.397 (0.24) | 0.088 (0.06) | 0.082 (0.06) | 0.053 (0.06) |
 | torque limit [N m] | 87 | 87 | 87 | 87 | 12 | 12 | 12 |
 
 Two switches in the model file's `<custom>` block, read by the simulator: `link_side_torque` (1 = report the torque after the gearbox: motor torque minus friction, damping and rotor inertia) and `command_delay_steps` (N = each torque command acts N physics steps late: v4 1 step of 2 ms, v5 2 steps of 1 ms). The solver setting `noslip_iterations="5"` keeps the arm from creeping under friction; the integrator is `implicitfast`. The gravcomp scenes add `gravcomp="1"` on every body and `actuatorgravcomp="true"` on the joints. The home pose (`READY_Q`) is 0, -45°, 0, -135°, 0, 90°, 45°; the test position `READY_POS` is `0.40 0 0.45` m. The friction numbers are tuned for MuJoCo's soft friction constraint; do not copy them to another simulator as measured values.
@@ -772,7 +776,7 @@ Which folders your edits reach without a rebuild: `config/`, `models/`, `scripts
 | the Cartesian stiffness, live | `./fr3 setk [mode] 300 15` (k_pos in N/m, k_rot in N m/rad) | at once; lost when the stack restarts |
 | any other controller parameter, live | `./fr3 ros2 [mode] param set /cartesian_impedance_controller <name> <value>`, for example `task.k_pos_x 300.0`, `use_friction false`, `filter.target_pose 0.5`. Numbers with a decimal point (`300.0`, not `300`). List them with `./fr3 ros2 [mode] param list /cartesian_impedance_controller`, read one with `param get`. The joint controller is `/joint_impedance_controller` (for example `nullspace.stiffness 5.0`) | at once; lost when the stack restarts |
 | a controller parameter for good | edit the file of the mode in `config/` (`controllers.yaml` for sim, `controllers_gravity.yaml` for isaac, `controllers_real.yaml` for real), then `./fr3 down` and `./fr3 up <mode>`. Another file for one start: `CONTROLLERS_FILE=name.yaml ./fr3 up sim` | the next start |
-| the simulated arm (friction, armature, mass) | edit a model in `models/` (`fr3_fric_gravcomp_v4.xml` is the sim default); a change worth keeping goes into a new file (`v6`) with its own scene. Another scene for one start: `FR3_SCENE=name.xml ./fr3 up sim`; for good: `scene_for` in `./fr3`. The launch refuses a scene and controllers file that would compensate gravity twice or not at all | the next start |
+| the simulated arm (friction, armature, mass) | edit a model in `models/` (`fr3_fric_gravcomp_v8f.xml` is the sim default; `v8` is the same arm without fingers); a change worth keeping goes into a new file (`v9`) with its own scene. Another scene for one start: `FR3_SCENE=name.xml ./fr3 up sim`; for good: `scene_for` in `./fr3`. The launch refuses a scene and controllers file that would compensate gravity twice or not at all | the next start |
 | the workspace (sim and real) | edit `WORKSPACE` in `config/lab_config.py` (radius, azimuth, z, reach; the comment above it says where each number came from), or let `tools/ws_from_limits.sh fit --write` set the largest one the arm reaches with the hand down inside its joint ranges (`--fix az_min_deg=-90,az_max_deg=90,z_min=0.035` keeps numbers you choose, e.g. for fixtures; `--help`) | the next script run; the gate at the next stack start |
 | a safety gate limit | edit `GATE` in `config/lab_config.py`; tighter for one session: `./fr3 ros2 param set /safety_gate <name> <value>` | the next stack start; live: at once |
 | ports, domain, image name, RViz profile, robot address | a line in `.env` (copy `.env.example`), see section 5 | the next start |
@@ -809,7 +813,7 @@ Start `script` first when you sit down (one terminal for the whole lab day), sta
 - `./fr3 setk` or `./fr3 ros2 ... param ...` says "Node not found" or "FAILED to set", although the stack is running (the monitor and `./fr3 ctl` work): the ROS daemon inside the container went stale. Reset it and try again: `./fr3 exec <mode> ros2 daemon stop` (for example `./fr3 exec isaac ros2 daemon stop`).
 - Nothing moves although a script runs: `./fr3 gate status`. `TRIPPED`: read the reason, fix it, `./fr3 gate reset`. No status: the gate is not running (stack log: `[gate]`); restart the stack.
 - A script says another controller is active: `./fr3 ctl` lists them.
-- `./fr3 gripper mujoco ...` fails with "no simulated hand": the stack runs a model without fingers; start it with `FR3_SCENE=scene_fric_gravcomp_v5.xml` or the play scene.
+- `./fr3 gripper mujoco ...` fails with "no simulated hand": the stack runs a model without fingers (v8, v4: `FR3_SCENE` set); start it without `FR3_SCENE` (v8f) or with the play scene.
 - Real arm: the user stop stays in your hand, always.
 
 ## 11. Sharing the topics with another computer on the same network

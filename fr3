@@ -42,8 +42,8 @@ cyclone_for() { case "$1" in isaac) echo cyclone_isaac.xml;; *) echo cyclone_con
 # controllers do (use_gravity_compensation: true). If a simulator's gravity is switched off, use CONTROLLERS_FILE=controllers.yaml (compensating a gravity that is off
 # makes the arm rise). Same table: asu_fr3_bringup/description.py.
 controllers_for() { case "$1" in real) echo controllers_real.yaml;; mujoco) echo controllers.yaml;; *) echo controllers_gravity.yaml;; esac; }
-# MuJoCo scene: sim = v4 (the most realistic arm, no fingers; v3 has the fingers), isaac stand-in = v1 with gravity. Old variants: archive/models_old/ and archive/models_old_variants/ (copy back into models/ to use).
-scene_for() { case "$1" in mujoco) echo scene_fric_gravcomp_v4.xml;; *) echo scene_fric_gravity_v1.xml;; esac; }
+# MuJoCo scene: sim = v8f (the most realistic arm, joint numbers fitted to the real runs, with fingers and the gripper; v8 = the same arm without fingers), isaac stand-in = v1 with gravity. Old variants: archive/models_old/ and archive/models_old_variants/ (copy back into models/ to use).
+scene_for() { case "$1" in mujoco) echo scene_fric_gravcomp_v8f.xml;; *) echo scene_fric_gravity_v1.xml;; esac; }
 dc() { local mode="$1"; shift; MODE="$mode" ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-$(domain_for "$mode")}" CYCLONE_CONFIG="${CYCLONE_CONFIG:-$(cyclone_for "$mode")}" CONTROLLERS_FILE="${CONTROLLERS_FILE:-$(controllers_for "$mode")}" FR3_SCENE="${FR3_SCENE:-$(scene_for "$mode")}" \
          docker compose -p "${FR3_PROJECT:-asu-fr3}-$mode" "$@"; }
 tty_flag() { [ -t 0 ] || echo "-T"; }
