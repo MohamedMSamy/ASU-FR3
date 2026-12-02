@@ -82,7 +82,9 @@ class PoseTap:
 
     `names` picks the groups: "tcp" (pos_*, quat_* from /current_pose), "target" (tgt_pos_*, tgt_quat_* from /target_pose),
     "vr" (vr_*: the raw headset hand pose and the two buttons), "safe" (safe_pos_*, safe_quat_* from /target_pose_safe), "gate"
-    (gate_state, gate_trips, gate_clips, gate_lead_mm from /safety_gate/status). Values not received yet are NaN. snapshot() returns the same tuple
+    (gate_state, gate_trips, gate_clips, gate_lead_mm from /safety_gate/status), "franka" (theta1..7, the motor-side encoder positions [rad], and
+    tau_J_d1..7, the desired link-side torques without gravity [N m], from /franka_robot_state_broadcaster/robot_state; NOT in the default groups:
+    only `rec` asks for it; sample-and-hold, so rows repeat the last value between messages). Values not received yet are NaN. snapshot() returns the same tuple
     object until a new message arrives, so a long recording shares it between rows (small memory).
     """
     NAN = float("nan")
@@ -121,8 +123,25 @@ class PoseTap:
             from std_msgs.msg import String
             self._order.extend(["gate_state", "gate_trips", "gate_clips", "gate_lead_mm"])
             node.create_subscription(String, "/safety_gate/status", self._on_gate, 10)
+        if "franka" in names:
+            self._theta_cols = [f"theta{j}" for j in range(1, 8)]
+            self._taud_cols = [f"tau_J_d{j}" for j in range(1, 8)]
+            self._order.extend(self._theta_cols + self._taud_cols)
+            try:
+                from franka_msgs.msg import FrankaRobotState
+                node.create_subscription(FrankaRobotState, "/franka_robot_state_broadcaster/robot_state", self._on_franka, best)
+            except Exception:  # noqa: BLE001  (no franka_msgs in this environment: the theta / tau_J_d columns stay NaN)
+                pass
         self.columns = list(self._order)
         self._vals = {c: self.NAN for c in self._order}
+
+    def _on_franka(self, m):
+        theta, taud = list(m.measured_joint_motor_state.position), list(m.desired_joint_state.effort)
+        if len(theta) >= 7:
+            self._vals.update(zip(self._theta_cols, theta[:7]))
+        if len(taud) >= 7:
+            self._vals.update(zip(self._taud_cols, taud[:7]))
+        self._cache = None
 
     def _on_pose(self, cols, m):
         p, o = m.pose.position, m.pose.orientation

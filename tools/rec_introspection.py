@@ -8,7 +8,10 @@ Records /controller_manager/introspection_data (names + values, 1 kHz) to a CSV:
 Needs enable_introspection: true in the cartesian controller block for the cartesian_impedance_controller.* columns; the rest is always recorded.
 
 Column ORDER of the CSV (the order the digital twin team asked for):
-  t, then per joint  qN, dqN, tau_measN  (N = 1 to 7),
+  t, then per joint  qN, dqN, tau_measN  (N = 1 to 7), then thetaN (motor-side encoder position [rad]) and tau_J_dN (desired link-side torque
+                         without gravity [N m]) of Franka's robot state (/franka_robot_state_broadcaster/robot_state): SAMPLE-AND-HOLD, each row carries the
+                         newest message, so values repeat between updates (in --mean rows: the last value of the window); NaN until the first message,
+                         and the MuJoCo sim does not fill them (zeros or NaN there),
   x,y,z                  TCP position [m] (/current_pose)         des_x,des_y,des_z  target position [m] (/target_pose)
   ex,ey,ez               des - actual [m]
   roll,pitch,yaw         TCP orientation RELATIVE TO HAND STRAIGHT DOWN, degrees: R_rel = R_tcp * R_down^-1 about the BASE axes, extrinsic
@@ -24,6 +27,7 @@ Column names in the CSV (N = joint number 1 to 7):
   t                      seconds since the first sample          stamp   absolute ROS time of the sample
   qN, dqN                measured joint position [rad] and speed [rad/s]
   tau_measN              REPORTED torque [N m] (real arm: Franka's measured joint torque, gravity included)
+  thetaN, tau_J_dN       motor-side encoder position [rad] / Franka's desired link-side torque without gravity [N m] (sample-and-hold, see above)
   tau_cmdN               COMMANDED torque [N m]: what the controller sent to the hardware
   cmd_limitedN           1 when that command was clipped to a limit
   cycles_<controller>    control cycles run, missed_<controller>  cycles missed (failed triggers)
@@ -92,7 +96,7 @@ if period < 0 or (use_mean and period <= 0):
 
 rclpy.init()
 node = rclpy.create_node("lab_rec_introspection")
-pose = PoseTap(node)      # TCP, target, VR hand pose, the gate's output target and state, sampled and held at every row
+pose = PoseTap(node, names=("tcp", "target", "vr", "safe", "gate", "franka"))   # TCP, target, VR hand pose, the gate's output target and state, theta and tau_J_d of the robot state: sampled and held at every row
 names = {}                # names_version -> controller-manager column names
 pending = []              # rows that arrived before their names did
 st = dict(file=None, writer=None, ver=None, ncols=0, n=0, t_first=None, last=None, skipped=0, last_pv=None,
@@ -176,7 +180,7 @@ def open_file(version, first_stamp):
     extra = ([f"tau_rms{j}" for j in range(1, 8)] + [f"tau_cmd_rms{j}" for j in range(1, 8)] + [f"dq_absmean{j}" for j in range(1, 8)]
              + ["n_samples"]) if use_mean else []
     base_names = ["t", "stamp"] + fr + pose.columns + extra + CALC_NAMES
-    first = ["t"] + [f"{k}{j}" for j in range(1, 8) for k in ("q", "dq", "tau_meas")] + CALC_NAMES
+    first = ["t"] + [f"{k}{j}" for j in range(1, 8) for k in ("q", "dq", "tau_meas")] + [f"theta{j}" for j in range(1, 8)] + [f"tau_J_d{j}" for j in range(1, 8)] + CALC_NAMES
     first = [n for n in first if n in base_names]
     rest = [n for n in base_names if n not in first and n not in DROPPED_POSE]
     order = first + rest

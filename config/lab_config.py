@@ -179,6 +179,11 @@ STIFFNESS_CEILING = dict(scripts=(900.0, 60.0), vr=(900.0, 30.0))
 # SAFETY GATE (tools/safety_gate.py; archive/docs/SAFETY_GATE.md). The controllers listen on target_pose_safe / target_joint_safe;
 # only the gate publishes there. Same numbers in every mode.
 # ----------------------------------------------------------------------------
+# The real arm's collision reflex (11-29: a hand push reached Fx 20.0 N and Franka stopped with cartesian_reflex): the gate's force
+# trips may never be set above these. The joint value is not measured: libfranka's examples use 20 N m.
+REFLEX_FORCE = 20.0     # N, per axis
+REFLEX_TORQUE = 20.0    # N m, per joint
+
 GATE = dict(
     max_lead_pos=0.05,       # m: target at most this far from the measured TCP (force <= k_pos x 0.05: 45 N at 900, 15 N at 300)
     max_lead_rot=0.35,       # rad: the same for the orientation (the controller clips at 0.5)
@@ -191,6 +196,14 @@ GATE = dict(
     joint_speed_fraction=0.70,   # TRIP when |dq| of any joint passes this fraction of its limit (HEAT_GUARD joint_speed_limit), 3 samples
     trip_margin=0.015,       # m: TRIP when the measured TCP is this far outside the workspace (a push, a fault)
     joint_trip_margin=0.05,  # rad: TRIP when a MEASURED joint comes this close to its hard range (before the robot's own reflex)
+    force_trip=15.0,         # N: TRIP when the external force estimate (franka_robot_state_broadcaster, stiffness frame) passes this on any
+                             # axis, 3 samples in a row. Never above REFLEX_FORCE (checked below): the gate must stop before the real arm's
+                             # own collision reflex. Lower as you like (here, or at run time: the gate's ROS parameter, lower only).
+                             # Mohamed 2026-11-30. Same signal in the sim (the plugin fills Franka's robot state from MuJoCo's contacts)
+    ext_torque_trip=15.0,    # N m: the same for the external torque estimate of any joint (never above REFLEX_TORQUE)
+    ext_filter_s=0.03,       # s: first-order low-pass on both estimates before the trip test. The sim's first touch of the table is a 10 ms
+                             # impact spike (0 -> 107 N -> under 3 N in 10 ms at 0.02 m/s, 2026-11-30) that tripped the raw signal at any
+                             # contact; Franka's own estimate is filtered too (tau_ext_hat_filtered)
     pose_max_age=0.10,       # s: no fresh measured pose -> HOLD (nothing new forwarded)
     safe_stiffness=(300.0, 15.0),  # set on every TRIP (calms an oscillating controller)
     vr_node_pattern="vr",    # a publisher whose node name contains this is treated as VR (ceiling "vr")
@@ -306,6 +319,10 @@ def _check_limits():
     if GATE["max_lin_speed"] < fastest:
         bad.append(f"GATE['max_lin_speed'] {GATE['max_lin_speed']} is below the fastest LIMITS profile ({fastest} m/s): the gate would throttle "
                    "it and the script's own lag guard would stop it")
+    if not 0.0 < GATE["force_trip"] < REFLEX_FORCE:
+        bad.append(f"GATE['force_trip'] {GATE['force_trip']} must be in (0, {REFLEX_FORCE}): the gate must trip before the real arm's reflex")
+    if not 0.0 < GATE["ext_torque_trip"] < REFLEX_TORQUE:
+        bad.append(f"GATE['ext_torque_trip'] {GATE['ext_torque_trip']} must be in (0, {REFLEX_TORQUE})")
     if not 0.0 < GATE["joint_speed_fraction"] <= 1.0:
         bad.append(f"GATE['joint_speed_fraction'] {GATE['joint_speed_fraction']} must be in (0, 1]")
     lo, hi = np.asarray(HEAT_GUARD["joint_lower"]), np.asarray(HEAT_GUARD["joint_upper"])

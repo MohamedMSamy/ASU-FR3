@@ -1,71 +1,62 @@
 #!/usr/bin/env python3
-"""19_heat_cycle.py  --  drive the arm hard on a schedule, with pit-stops for temperature readings (data for the thermal digital twin).
+"""19_heat_cycle.py  --  the digital twin team's joint-space tests: static holds, constant-speed joint sweeps, and the joint-loop heat runs.
 
-Two ways to use it:
+Everything runs in JOINT mode (joint_impedance_controller). Start `./fr3 rec real NAME SECONDS` first (plain 1 kHz, no --period / --mean for M1 to M4)
+and line the two up with the events file (ROS clock of every phase, pose, speed and direction) written by default to data/logs/<name>_<mode>_<time>_events.csv.
 
-  --protocol run1 | run2     the digital twin team's two thermal scenarios (FR3_Thermal_Lab_Scenarios.docx):
-        run1  calibration: hold at a low-torque pose (9 min), hold at a high-torque pose with the wrist tilted (11 min), the 4-corner loop at
-              0.16 m/s (15 min) and at 0.26 m/s (15 min), with a pit-stop at POSE_MEASURE for the IR readings on the same minutes as their sheet.
-        run2  validation: the 3-waypoint pick-and-insert triangle at 0.20 m/s for 24 min, pit-stop every 3 min.
-        The phases where the brakes are LOCKED (cold baseline before, cool-down after) are not done by this script: it cannot lock brakes
-        (that is Desk, with the stack stopped). It prints what to do at the end.
-  --pattern NAME             ad-hoc: xy_circle, xy_fig8, xz_circle, yz_fig8, twin_A (the 4-corner loop with wrist tilt) or mix (all of them in turn).
-        WIDER and harder: xy_ellipse_wide, xy_fig8_wide, xz_ellipse_tall, yz_fig8_wide or mix_wide (they use the full y width and z height of the box);
-        FASTER: --profile heat_hard (cap 0.45 m/s, 1.2 m/s^2) with --lin-speed / --accel / --guard-lead-mm.
-        Each segment lasts a random time in [--seg-min, --seg-max] seconds (default 120 to 180), then a pit-stop.
+  --mode M1          static holds: 5 joint poses (low reach to extended reach), --settle-s (3) then --hold-s (10) seconds each, dq = 0.
+  --mode M2          from MEASURE_Q, one joint at a time, back and forth at constant speed (--speeds, default 0.05 0.10 0.20 0.40 rad/s), the other joints hold; stiff gains
+                     (nullspace.stiffness 5, damping 0.1 unless --stiffness / --damping). The joint impedance controller clips its torque (nullspace.max_tau 5):
+                     a speed whose damper torque D_j x v plus a 1.5 N m margin passes --max-torque (3.5) is DROPPED for that joint and the script says so
+                     (the dry run shows it). Lower --damping to keep the fast speeds (j1 to j4: 0.03 keeps 0.40 rad/s, but the joint is then lightly damped).
+  --mode M3          the same sweeps with LOW gains (stiffness 2, damping 0.05 unless given).
+  --mode M4          the twin_A joint loop (4 joint set points, all 7 joints move on every leg) for --duration (120) seconds.
+  --mode unlocked-low | unlocked-high
+                     the arm just sits there with the brakes open (the twin team's P1A / P1B), no motion: low = the ready pose (small gravity torque),
+                     high = extended out (TCP 0.71 0 0.21 m, j2 about 48 N m). --duration (600) seconds, an IR cue at --pit-first (120) s and then every
+                     --pit-every (180) s; type the 7 temperatures any time until the next cue (same _temps.csv and events file as twin_*).
+  --mode twin_low | twin_med | twin_high
+                     the same loop with the set points scaled about the centre of the loop: delta q x 0.25 / 0.5 / 1.0 (--delta-scale overrides),
+                     same joint speed (--joint-speed-fraction, default 0.20), --duration (900) seconds, a pit-stop at POSE_MEASURE (MEASURE_Q) first
+                     at --pit-first (120) s and then every --pit-every (180) s for the IR temperatures (typed: j1..j7 in C; see below).
 
 HOMING. By default the script first sends the arm to the ready pose (joint trajectory like 08_home.py, --home-speed, skipped when already there; --no-home skips it).
 
-PIT-STOPS. The arm goes to POSE_MEASURE (0.42, 0, 0.32 m, hand down), holds, and
-        --pit-stop enter   (default) holds at least --pause-s (15 s), then waits for YOU: Enter = continue, q + Enter = stop (arm keeps holding).
-                           The IR readings are never rushed; the schedule then slides by the extra time (it is logged).
-        --pit-stop auto    holds exactly --pause-s seconds and carries on by itself (the twin team's fixed 3-minute grid).
-  Enter mode needs the terminal (a closed stdin counts as q). Ctrl+C at any moment stops and holds the arm where it is.
-  TEMPERATURES (enter mode, --no-temps turns it off): at every reading type the 7 joint temperatures j1..j7 [C] and Enter ('-' = not read, Enter alone = skip);
-  stored in data/logs/<name>_<mode>_<time>_temps.csv and in the events file. In run 1's hold phases the question is open until the next cue.
+PIT-STOPS (twin_* only; unlocked-* have cues instead: the arm does not move, so the temperatures are typed while it sits). The arm goes to MEASURE_Q (POSE_MEASURE 0.42 0 0.32 m, hand down), holds, and
+        --pit-stop enter   (default) holds at least --pause-s (15 s), asks for the 7 joint temperatures (j1 ... j7, C, spaces or commas, '-' = not read,
+                           Enter alone = skip, q + Enter = stop with the arm holding), then waits for Enter. The schedule slides by the extra time.
+        --pit-stop auto    holds exactly --pause-s seconds and carries on by itself (no temperatures asked).
+        --no-temps         enter mode without the temperature questions.
+  The typed readings go to data/logs/<name>_<mode>_<time>_temps.csv and to the events file (same clock as rec). Ctrl+C at any moment holds the arm.
+  The brakes-locked phases (cold baseline, cool-down) are not done by this script: scripts/log_ir_locked.py logs their IR readings.
 
-WITH --events it also writes data/logs/<name>_<mode>_<time>_events.csv (wall clock, ROS clock, protocol seconds, phase, event, detail): every phase, leg,
-IR cue and pit-stop with its start and end. Use the ROS-clock column against the `stamp` column of `./fr3 rec` to line the temperatures up with the data.
-Record the long run with rec, not --log (the logger keeps every row in memory):   ./fr3 rec real heat1 4500 --period 1 --mean
+SAFETY. Guards (lab_config.py HEAT_GUARD, printed at the start): abort and hold when a joint speed exceeds 70 % of its limit, a joint comes within 0.10 rad
+of its range, or a joint is more than JOINT_LEAD_MAX (0.20 rad) from its streamed target. The sweeps also stop a joint when K_j x lag passes the torque cap.
+Check every number in HEAT_GUARD against Desk before the first real run. The payload must be set in Desk (--payload-kg only records it).
 
-SAFETY. The script uses the "heat" limits profile (lab_config.py LIMITS["heat"], the box of the real arm, 0.25 m/s, cap 0.30, 0.8 m/s^2); the
-"real" limits of every other script are untouched. Guards (lab_config.py HEAT_GUARD, printed at the start): abort and hold when a joint speed exceeds
-70 % of its limit, a joint comes within 0.10 rad of its range, or the hand is more than 0.08 m behind the streamed target. EVERY number there must be
-checked against Desk before the first real run. The payload must be set in Desk (the script cannot do it); --payload-kg only records it.
-
-  ./fr3 run fake 19_heat_cycle.py --protocol run1 --dry-run --check-reach      # the whole schedule, leg times, accelerations, reach and joint speeds, no robot
-  ./fr3 run 19_heat_cycle.py --protocol run1 --time-scale 0.05 --pit-stop auto  # the sim, 20 times faster schedule (logic test)
-  ./fr3 run real 19_heat_cycle.py --protocol run1 --payload-kg 1.2
-  ./fr3 run 19_heat_cycle.py --pattern mix --segments 2 --seg-min 15 --seg-max 20
+  ./fr3 run fake 19 --mode M2 --dry-run --check-reach      # the plan: legs, sweeps, dropped speeds, reach and joint ranges, no robot
+  ./fr3 run 19 --mode M1 --hold-s 2 --settle-s 1            # the sim
+  ./fr3 run real 19 --mode M2 --payload-kg 1.2
+  ./fr3 run real 19 --mode twin_med --duration 900
 """
 import argparse
 import csv
 import datetime
+import importlib
 import os
-import random
 import select
 import sys
 import time
 
 import numpy as np
-from scipy.spatial.transform import Rotation, Slerp
 
 import lab_config as C
 
-# the heat profile is chosen BEFORE lab_common builds the argument defaults (they read C.LIM)
-try:
-    if "--profile" in sys.argv:
-        _i = sys.argv.index("--profile")
-        C.use_profile(sys.argv[_i + 1] if _i + 1 < len(sys.argv) else "heat")
-    else:
-        C.use_profile("heat")
-except KeyError as _exc:
-    sys.exit(f"--profile: {_exc.args[0]}")
+C.use_profile("heat")        # the heat profile is chosen BEFORE lab_common builds the argument defaults (they read C.LIM)
 
 import lab_common as L  # noqa: E402
-from lab_geometry import TrapezoidProfile, make_path  # noqa: E402
 
-POSE_MEASURE = dict(pos=(0.42, 0.00, 0.32), roll=0.0, pitch=0.0, yaw=0.0)
+JR = importlib.import_module("20_joint_ramp")        # the single-joint ramp logic: ramp_law, plan, TorqueCap, DEFAULT_K, F_MARGIN, PRE_S
 
 
 class GuardTrip(Exception):
@@ -77,124 +68,99 @@ class StopRequested(Exception):
 
 
 # ----------------------------------------------------------------------------
-# Poses and legs
+# Joint set points
 # ----------------------------------------------------------------------------
-def rel_pose(pos, roll=0.0, pitch=0.0, yaw=0.0) -> "L.Pose":
-    """TCP pose: `pos` and the hand tilted roll/pitch/yaw degrees RELATIVE TO STRAIGHT DOWN, about the BASE axes (extrinsic x-y-z).
-    The same convention as the roll, pitch, yaw columns of `./fr3 rec`: 0, 0, 0 is the hand pointing down."""
-    return L.Pose(np.asarray(pos, dtype=float), Rotation.from_euler("xyz", [roll, pitch, yaw], degrees=True) * C.DOWN)
+# the joint loop (twin_A until 2026-12-02): 4 joint set points [rad], every joint moves on every leg.
+# Checked along the straight joint-space legs (FK of the v8f model, archive/work/twin_joint_fk.py): TCP radius 0.30..0.63 m, azimuth
+# within +-40 deg, z 0.29..0.49 m, every joint at least 0.44 rad from its range; travel per round j1..j7 2.2 2.8 1.8 2.1 5.6 3.3 8.6 rad.
+JLOOP = [("J1", np.array([0.55, 0.10, -0.45, -2.10, 0.70, 2.20, 1.70])),
+         ("J2", np.array([-0.15, -0.55, 0.40, -2.55, -0.70, 1.40, -0.30])),
+         ("J3", np.array([-0.55, 0.15, 0.45, -2.00, 0.70, 2.30, 1.50])),
+         ("J4", np.array([0.15, -0.60, -0.40, -2.60, -0.70, 1.45, -0.80]))]
+JLOOP_CENTRE = np.mean([q for _, q in JLOOP], axis=0)
+TWIN_SCALE = {"twin_low": 0.25, "twin_med": 0.5, "twin_high": 1.0}          # delta q about the loop centre, as a fraction of the full loop
+MEASURE_Q = np.array([0.0, -0.3774, 0.0, -2.4884, 0.0, 2.1111, 0.7854])   # POSE_MEASURE (0.42, 0, 0.32 m), hand down (FK error < 0.1 mm)
+POSE_MEASURE_POS = (0.42, 0.00, 0.32)
+# M1: five holds from low reach to extended reach (FK of the v8f model, 2026-12-02: TCP radius 0.28 / 0.31 / 0.42 / 0.58 / 0.62 m, every joint at least 0.34 rad from its range)
+M1_POSES = [("low reach: tucked", np.array([0.0, -0.9, 0.0, -2.7, 0.0, 1.8, 0.7854])),
+            ("ready", C.READY_Q.copy()),
+            ("mid reach: POSE_MEASURE", MEASURE_Q.copy()),
+            ("far, to the side", JLOOP[0][1].copy()),
+            ("extended reach, low", np.array([0.0, 0.3, 0.0, -1.9, 0.0, 2.2, 0.7854]))]
+# unlocked-low / unlocked-high: the arm just sits there with the brakes open (the twin team's P1A / P1B, no motion). Low = the ready pose (TCP 0.31 0 0.49 m: gravity
+# torque j2 3.9, j4 22 N m); high = extended out (TCP 0.71 0 0.21 m, hand down, every joint at least 1.18 rad from its range: j2 48, j4 22 N m). FK + gravity torque of the v8f model, 2026-12-03.
+FAR_Q = np.array([0.0, 0.6, 0.0, -1.5, 0.0, 2.1, 0.7854])
+UNLOCKED = {"unlocked-low": ("low torque: the ready pose", C.READY_Q.copy()), "unlocked-high": ("high torque: extended out", FAR_Q)}
+M1_FRAC = 0.15            # the speed of the moves between holds (fraction of the joint limits)
+JOINT_LEAD_MAX = 0.20     # rad: the joint lead guard (the gate itself clips a joint target at 0.25 rad from the joint)
+WEIGHTS = np.array([150.0, 150.0, 150.0, 150.0, 50.0, 30.0, 10.0])      # nullspace.weights of controllers_real.yaml (K_j = stiffness x weight)
+DEFAULT_STIFFNESS, DEFAULT_DAMPING = 5.0, 0.5                            # the controller's own values (controllers_real.yaml)
+MODES = ["M1", "M2", "M3", "M4", "unlocked-low", "unlocked-high", "twin_low", "twin_med", "twin_high"]
+GAINS = {"M2": (None, 0.1), "M3": (2.0, 0.05)}                           # (stiffness, damping): None = leave the controller's stiffness
 
 
-class Wp:
-    def __init__(self, name, pos, roll=0.0, pitch=0.0, yaw=0.0, dwell=0.0):
-        self.name, self.pos, self.roll, self.pitch, self.yaw, self.dwell = name, tuple(pos), roll, pitch, yaw, dwell
+def ramp_law(v, travel, accel):
+    """The target accelerates at `accel` rad/s^2 (at least 0.3 s, at most half the travel) and then moves at the constant speed v. Returns (ta, total s, distance(t)).
+    (20_joint_ramp.ramp_law starts in 0.3 s whatever the speed: at 0.40 rad/s that is 1.3 rad/s^2, and the joint's inertia alone then passes the torque cap on j1 to j4.)"""
+    ta = min(max(0.3, v / accel), 0.5 * travel / v)
+    total = travel / v + ta / 2
 
-    def pose(self):
-        return rel_pose(self.pos, self.roll, self.pitch, self.yaw)
-
-    def tilt_deg(self):
-        return L.down_angle_deg(self.pose().orientation)
-
-
-# the twin team's waypoints (FR3_Thermal_Lab_Scenarios.docx, tables 1.1 and 2.1)
-LOOP4 = [Wp("WP1 front-left-low", (0.50, +0.30, 0.18), +25, +15),
-         Wp("WP2 back-left-high", (0.34, +0.25, 0.48), -25, -15),
-         Wp("WP3 front-right-low", (0.50, -0.30, 0.18), +25, -15),
-         Wp("WP4 back-right-high", (0.34, -0.25, 0.48), -25, +15)]
-TRIANGLE = [Wp("VP1 pick bin", (0.38, -0.28, 0.16), -30, 0, dwell=1.0),
-            Wp("VP2 high transit", (0.44, 0.00, 0.45), 0, 0),
-            Wp("VP3 insertion", (0.50, +0.22, 0.16), +30, +20, dwell=4.0)]
-MEASURE = Wp("POSE_MEASURE", **{"pos": POSE_MEASURE["pos"]})
-
-# ad-hoc patterns: (shape, plane, centre, width, height)
-SHAPES = {
-    "xy_circle": ("circle", "xy", (0.42, 0.00, 0.38), 0.20, 0.20),
-    "xy_fig8": ("figure8", "xy", (0.42, 0.00, 0.38), 0.24, 0.12),
-    "xz_circle": ("circle", "xz", (0.44, 0.00, 0.38), 0.16, 0.16),     # kept away from the base and low: j4 (folded elbow, lower limit -3.04) came within 0.11 rad of its limit at (0.42, 0, 0.32) / 0.20 in the sim
-    "yz_fig8": ("figure8", "yz", (0.42, 0.00, 0.38), 0.30, 0.15),
-    # WIDE versions (use the whole width of the box in y and the height in z; x is only 0.24 m wide, so x stays at <= 0.22 m): longer legs at
-    # the same speed, so longer strokes with harder reversals. Run --dry-run --check-reach first: the reach check warns about joint limits.
-    "xy_ellipse_wide": ("ellipse", "xy", (0.42, 0.00, 0.38), 0.20, 0.70),
-    "xy_fig8_wide": ("figure8", "xy", (0.42, 0.00, 0.38), 0.24, 0.60),
-    "xz_ellipse_tall": ("ellipse", "xz", (0.44, 0.00, 0.36), 0.18, 0.36),
-    "yz_fig8_wide": ("figure8", "yz", (0.42, 0.00, 0.36), 0.60, 0.30),
-}
-PATTERNS = list(SHAPES) + ["twin_A", "mix", "mix_wide"]
-MIX = ["xy_circle", "xz_circle", "yz_fig8", "xy_fig8", "twin_A"]
-MIX_WIDE = ["xy_ellipse_wide", "xz_ellipse_tall", "yz_fig8_wide", "xy_fig8_wide", "twin_A"]
+    def dist(t):
+        t = min(max(t, 0.0), total)
+        return 0.5 * (v / ta) * t * t if t < ta else 0.5 * v * ta + v * (t - ta)
+    return ta, total, dist
 
 
-def pattern_shapes(pattern):
-    """The shape keys a --pattern value covers (twin_A is the waypoint loop, not a shape)."""
-    if pattern == "mix":
-        return [k for k in MIX if k in SHAPES]
-    if pattern == "mix_wide":
-        return [k for k in MIX_WIDE if k in SHAPES]
-    return [pattern] if pattern in SHAPES else []
+def plan_speeds(speeds, travel, accel, d, max_torque):
+    """[(speed, ramp_seconds, kept, note)]: a speed is dropped when D_j x v + F_MARGIN would pass the torque cap (as 20_joint_ramp.plan)."""
+    return [(v, ramp_law(v, travel, accel)[1], d * v + JR.F_MARGIN <= max_torque,
+             "" if d * v + JR.F_MARGIN <= max_torque else f"dropped: D_j x v = {d * v:.1f} N m + margin {JR.F_MARGIN} passes the cap {max_torque}")
+            for v in sorted(speeds)]
 
 
-def shape_speed(key, v_req):
-    """Speed for a shape: the requested one, lowered where the tightest curve would exceed max_accel (centripetal v^2 * curvature, 10 % margin)."""
-    shape, plane, centre, w_, h_ = SHAPES[key]
-    path = make_path(shape, plane, centre, w_, h_)
-    kappa, _ = path.curvature_and_corners()
-    v = min(v_req, float(np.sqrt(0.9 * C.LIM["max_accel"] / kappa))) if kappa > 0 else v_req
-    return path, v, kappa
+def scaled_loop(scale):
+    return [(nm, JLOOP_CENTRE + scale * (q - JLOOP_CENTRE)) for nm, q in JLOOP]
 
 
-class Leg:
-    """Straight line from pose p0 to pose p1 (position) with a slerp (orientation), at rest at both ends.
+class JLeg:
+    """Straight line in joint space from q0 to q1, all joints starting and stopping together (minimum-jerk s(u) = 10u^3 - 15u^4 + 6u^5,
+    peak speed 1.875 x average). The duration makes the busiest joint peak at `frac` of its speed limit (HEAT_GUARD joint_speed_limit)."""
 
-    Position follows a trapezoid (accelerate at `accel`, cruise at `v`, brake). If the rotation would be faster than `w` rad/s the leg is
-    stretched in time; the peak orientation rate is ang * v_peak / length."""
+    def __init__(self, q0, q1, frac):
+        self.q0, self.q1 = np.asarray(q0, float), np.asarray(q1, float)
+        dq = np.abs(self.q1 - self.q0)
+        lim = frac * C.HEAT_GUARD["joint_speed_limit"]
+        self.duration = max(1.0, 1.875 * float(np.max(dq / lim)))
+        self.peak = 1.875 * dq / self.duration                              # rad/s per joint
+        self.peak_frac = self.peak / C.HEAT_GUARD["joint_speed_limit"]
+        self.acc = 5.7735 * dq / self.duration ** 2                         # peak acceleration of the minimum-jerk law [rad/s^2]
 
-    def __init__(self, p0, p1, v, accel, w):
-        self.p0, self.p1 = p0, p1
-        self.length = float(np.linalg.norm(p1.position - p0.position))
-        self.ang = float((p0.orientation.inv() * p1.orientation).magnitude())
-        if self.length > 1e-6:
-            prof = TrapezoidProfile(self.length, v, accel)
-            scale = max(1.0, self.ang * prof.v_max / (self.length * w)) if self.ang > 0 else 1.0
-            self.prof, self.scale, self.v_peak = prof, scale, prof.v_max / scale
-            self.duration = prof.duration * scale
-            self.a_peak = accel / scale ** 2
-        else:                                           # pure rotation: minimum-jerk time law, peak rate 1.875 x average
-            self.prof, self.scale, self.v_peak, self.a_peak = None, 1.0, 0.0, 0.0
-            self.duration = max(1.875 * self.ang / w, 0.3)
-        self.w_peak = (self.ang * (self.v_peak / self.length) if self.length > 1e-6 else 1.875 * self.ang / self.duration)
-        self._slerp = Slerp([0.0, 1.0], Rotation.concatenate([p0.orientation, p1.orientation])) if self.ang > 1e-9 else None
-
-    def fraction(self, t):
-        t = min(max(t, 0.0), self.duration)
-        if self.prof is not None:
-            return self.prof.dist(t / self.scale) / self.length
-        return L._smooth(t / self.duration)
-
-    def pose(self, t):
-        s = self.fraction(t)
-        rot = self._slerp([s])[0] if self._slerp is not None else self.p0.orientation
-        return L.Pose((1 - s) * self.p0.position + s * self.p1.position, rot)
+    def q(self, t):
+        u = min(max(t / self.duration, 0.0), 1.0)
+        return self.q0 + (10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5) * (self.q1 - self.q0)
 
 
 # ----------------------------------------------------------------------------
-# Guards, events, pit-stops
+# Guards, events
 # ----------------------------------------------------------------------------
 class Guard:
     def __init__(self, enabled=True):
         self.g, self.enabled, self.bad = C.HEAT_GUARD, enabled, 0
         self.peak_dq = np.zeros(7)
-        self.peak_lead = 0.0
+        self.peak_jl = np.zeros(7)
         self.min_margin = np.full(7, np.inf)
 
-    def check(self, r, tgt_pos):
+    def check(self, r, q_tgt):
+        """q_tgt: the streamed joint target."""
         try:
-            dq, q, cur = np.abs(r.joint_velocities), np.asarray(r.joint_values), r.end_effector_pose
+            dq, q = np.abs(r.joint_velocities), np.asarray(r.joint_values)
         except Exception:  # noqa: BLE001  (no state yet: nothing to judge)
             return
-        lead = float(np.linalg.norm(cur.position - tgt_pos))
+        jl = np.abs(np.asarray(q_tgt) - q)
+        jlead, jj = float(np.max(jl)), int(np.argmax(jl))
         with np.errstate(invalid="ignore"):
+            self.peak_jl = np.fmax(self.peak_jl, np.nan_to_num(jl))
             self.peak_dq = np.fmax(self.peak_dq, np.nan_to_num(dq))
-            self.peak_lead = max(self.peak_lead, lead if lead == lead else 0.0)
             margin = np.minimum(q - self.g["joint_lower"], self.g["joint_upper"] - q)
             self.min_margin = np.fmin(self.min_margin, margin)
         if not self.enabled:
@@ -205,23 +171,23 @@ class Guard:
             why.append(f"joint {j + 1} speed {dq[j]:.2f} rad/s > {lim[j]:.2f} ({100 * self.g['speed_fraction']:.0f} % of {self.g['joint_speed_limit'][j]:.2f})")
         for j in np.where(margin < self.g["range_margin"])[0]:
             why.append(f"joint {j + 1} at {q[j]:+.3f} rad is within {margin[j]:.3f} rad of its range (margin {self.g['range_margin']})")
-        if lead > self.g["max_lead"]:
-            why.append(f"the hand is {lead * 1000:.0f} mm from the streamed target (limit {self.g['max_lead'] * 1000:.0f} mm)")
+        if jlead > JOINT_LEAD_MAX:
+            why.append(f"joint {jj + 1} is {jlead:.3f} rad from its streamed target (limit {JOINT_LEAD_MAX})")
         self.bad = self.bad + 1 if why else 0
         if self.bad >= 3:
             raise GuardTrip("; ".join(why))
 
     def summary(self):
-        return (f"peak |dq| per joint [rad/s]: {np.round(self.peak_dq, 2).tolist()}   peak lead {self.peak_lead * 1000:.0f} mm   "
-                f"closest approach to a joint limit [rad]: {np.round(self.min_margin, 2).tolist()}")
+        return (f"peak |dq| per joint [rad/s]: {np.round(self.peak_dq, 2).tolist()}   "
+                f"peak joint lead per joint [rad] {np.round(self.peak_jl, 3).tolist()}   closest approach to a joint limit [rad]: {np.round(self.min_margin, 2).tolist()}")
 
 
 class Events:
     """data/logs/<name>_<mode>_<time>_events.csv, flushed row by row (a crash keeps everything)."""
 
-    def __init__(self, r, name, meta, enabled=False):
+    def __init__(self, r, name, meta, enabled=True):
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.path = C.LOG_DIR / f"{name}_{C.MODE}_{stamp}_events.csv"      # the events file is written only with --events; the temps file is named after it
+        self.path = C.LOG_DIR / f"{name}_{C.MODE}_{stamp}_events.csv"      # the temps file is named after it
         self.r, self.t0 = r, time.time()
         self.tf, self.tw, self.temps_path = None, None, None
         self.f = None
@@ -311,47 +277,53 @@ def _stdin_line():
     return None if line == "" else line.strip().lower()
 
 
+# ----------------------------------------------------------------------------
+# The arm
+# ----------------------------------------------------------------------------
 class Run:
-    """Everything that moves the arm. `pos`/`rot` is the last pose streamed as the target."""
+    """Everything that moves the arm (joint mode only). `qcur` is the last joint target streamed."""
 
     def __init__(self, r, args, guard, events):
         self.r, self.a, self.guard, self.ev = r, args, guard, events
-        cur = r.target_pose
-        self.cur = L.Pose(np.array(cur.position, dtype=float), cur.orientation)
         self.extra = 0.0                  # pit-stop waiting time beyond --pause-s: removed from the nominal schedule clock
         self.pitstops = 0
         self.phase = "start"
-        self.t_start = time.perf_counter()
-        self.pending = None               # reading number waiting for typed temperatures during a hold phase (enter mode)
+        self.pending = None               # reading number waiting for typed temperatures during a hold (enter mode)
         self.readings = []                # [(n, phase, [T1..T7])]
-        self.use_temps = args.pit_stop == "enter" and not args.no_temps
+        self.use_temps = (args.mode in TWIN_SCALE or args.mode in UNLOCKED) and args.pit_stop == "enter" and not args.no_temps
+        self.jfrac = 0.15
+        self.qcur = None
+        self.k_j = (DEFAULT_STIFFNESS * WEIGHTS)
+        self.d_j = (DEFAULT_DAMPING * WEIGHTS)
 
-    # -- streaming ---------------------------------------------------------
-    def _tick(self, pose):
-        L.check_bounds(pose.position)
-        self.r.set_target(pose=pose)
-        self.guard.check(self.r, pose.position)
+    def to_joint_mode(self):
+        self.ev.add(self.phase, "mode", "joint_impedance_controller")
+        L.ensure_controller(self.r, "joint_impedance_controller")      # targets synced to the measured state before the switch
+        self.qcur = np.asarray(self.r.joint_values, dtype=float).copy()
 
-    def stream(self, fn, duration, hz=C.PUBLISH_HZ):
-        n = max(1, int(round(duration * hz)))
+    def _jtick(self, q):
+        self.r.set_target_joint(q)
+        self.guard.check(self.r, q)
+
+    def _hold_tick(self):
+        self._jtick(self.qcur)
+
+    def go_q(self, q1, frac, label=""):
+        """Joint move to q1, all joints together, the busiest at `frac` of its speed limit."""
+        leg = JLeg(self.qcur, q1, frac)
+        self.ev.add(self.phase, "leg", f"{label}: largest joint move {np.abs(leg.q1 - leg.q0).max():.2f} rad, {leg.duration:.1f} s, "
+                                      f"peak {100 * leg.peak_frac.max():.0f} % of a joint's limit")
+        n = max(1, int(round(leg.duration * C.PUBLISH_HZ)))
         t0 = time.perf_counter()
-        pose = self.cur
         for k in range(1, n + 1):
-            pose = fn(k / hz)
-            self._tick(pose)
-            L._sleep_until(t0 + k / hz)
-        self.cur = L.Pose(np.array(pose.position, dtype=float), pose.orientation)
-
-    def go(self, wp, v=None, w=None, label=""):
-        goal = wp.pose() if isinstance(wp, Wp) else wp
-        leg = Leg(self.cur, goal, v or self.a.lin_speed, self.a.accel, w or self.a.ang_speed)
-        self.ev.add(self.phase, "leg", f"{label or getattr(wp, 'name', '')}: {leg.length:.3f} m, {np.degrees(leg.ang):.0f} deg, {leg.duration:.1f} s")
-        self.stream(leg.pose, leg.duration)
-        self.cur = L.Pose(goal.position.copy(), goal.orientation)
+            self.qcur = leg.q(k / C.PUBLISH_HZ)
+            self._jtick(self.qcur)
+            L._sleep_until(t0 + k / C.PUBLISH_HZ)
+        self.qcur = leg.q1.copy()
         return leg
 
     def hold_for(self, secs, cues=(), label="hold", countdown=False):
-        """Hold the current target for `secs`, firing (offset_s, text) cues once each."""
+        """Hold the current target for `secs`, firing (offset_s, text, n) cues once each."""
         cues = sorted(cues)
         t0 = time.perf_counter()
         last_print = -1
@@ -387,10 +359,15 @@ class Run:
                         self.pending = None
             if el >= secs:
                 return
-            self._tick(self.cur)
-            if countdown and int(el) != last_print:
+            self._hold_tick()
+            # the ticking clock rewrites its own line with \r: while temperatures can be typed it would overwrite what the operator types
+            typing = self.use_temps and (self.pending is not None or getattr(self, "in_pitstop", False))
+            if countdown and int(el) != last_print and not typing:
                 last_print = int(el)
                 print(f"\r  {label}: {el:5.0f} / {secs:.0f} s ", end="", flush=True)
+            elif countdown and typing and last_print != -2:
+                last_print = -2
+                print(f"\n  ({label}: holding {secs - el:.0f} s more; the clock is hidden while you type)", flush=True)
             time.sleep(1.0 / C.PUBLISH_HZ)
 
     def cue(self, text, offset=None):
@@ -416,26 +393,29 @@ class Run:
     def nominal(self, t_phase0):
         return time.perf_counter() - t_phase0 - self.extra
 
-    # -- pit-stop -----------------------------------------------------------
     def pitstop(self, n_reading, text):
         self.pitstops += 1
         self.ev.add(self.phase, "pitstop_travel", f"to POSE_MEASURE ({text})")
-        self.go(MEASURE, label="to POSE_MEASURE")
+        self.go_q(MEASURE_Q, self.jfrac, label="to POSE_MEASURE (joint move)")
         pause = self.a.pause_s
         if self.a.pit_stop == "enter":
             _drain_stdin()
         self.cue(f"IR READING #{n_reading} NOW at POSE_MEASURE ({text})", None)
         t0 = time.perf_counter()
         self.ev.add(self.phase, "pitstop_start", f"#{n_reading}")
-        self.hold_for(pause, label=f"pit-stop #{n_reading}", countdown=True)
+        if self.use_temps:                 # ask straight away: the typed line waits until the minimum hold is over (no clock over the typing)
+            print(f"  type the 7 temperatures of reading #{n_reading} (j1..j7, C, spaces or commas, '-' = not read) and Enter;"
+                  f" Enter alone = skip, q + Enter = stop (the arm keeps holding). The arm holds at least {pause:.0f} s.", flush=True)
+        self.in_pitstop = True
+        try:
+            self.hold_for(pause, label=f"pit-stop #{n_reading}", countdown=True)
+        finally:
+            self.in_pitstop = False
         if self.a.pit_stop == "enter":
-            if self.use_temps:
-                print(f"\n  type the 7 temperatures of reading #{n_reading} (j1..j7, C, spaces or commas, '-' = not read) and Enter;"
-                      " Enter alone = skip, q + Enter = stop (the arm keeps holding):", flush=True)
-            else:
+            if not self.use_temps:
                 print("\n  readings done? press Enter to continue, q + Enter to stop (the arm keeps holding) ", flush=True)
             while True:
-                self._tick(self.cur)
+                self._hold_tick()
                 line = _stdin_line()
                 if line is None or line in ("q", "quit", "stop"):
                     self.ev.add(self.phase, "pitstop_stop", "operator typed q" if line is not None else "stdin closed")
@@ -451,204 +431,256 @@ class Run:
 
 
 # ----------------------------------------------------------------------------
-# Phases
+# Modes
 # ----------------------------------------------------------------------------
-def hold_phase(run, name, wp, duration, cue_offsets, ir_first):
-    run.phase = name
-    run.ev.add(name, "phase_start", f"hold at {wp.pos} roll {wp.roll} pitch {wp.pitch} for {duration:.0f} s")
-    print(f"\n=== {name}: moving to {wp.pos} (roll {wp.roll:+.0f}, pitch {wp.pitch:+.0f}), then hold {duration:.0f} s", flush=True)
-    run.go(wp, v=run.a.approach_speed, w=0.3, label="approach")
-    cues = [(off, f"IR READING #{ir_first + i} NOW ({name}, +{off:.0f} s into the hold)", ir_first + i) for i, off in enumerate(cue_offsets)]
-    run.hold_for(duration, cues, label=name, countdown=True)
-    run.ev.add(name, "phase_end", "")
+def hold_mode(run):
+    """M1: the five holds."""
+    a = run.a
+    for i, (nm, q) in enumerate(M1_POSES, 1):
+        run.phase = f"M1_pose{i}"
+        print(f"\n=== M1 pose {i}/{len(M1_POSES)}: {nm}", flush=True)
+        run.go_q(q, M1_FRAC, label=f"to pose {i} ({nm})")
+        run.ev.add(run.phase, "settle_start", f"{nm}, {a.settle_s * a.time_scale:.0f} s")
+        run.hold_for(a.settle_s * a.time_scale, label="settling")
+        run.ev.add(run.phase, "hold_start", f"{nm}, {a.hold_s * a.time_scale:.0f} s, dq = 0")
+        run.hold_for(a.hold_s * a.time_scale, label=f"hold {i}", countdown=True)
+        run.ev.add(run.phase, "hold_end", "")
+        print()
 
 
-def loop_phase(run, name, wps, v, w, duration, first_round, round_s, ir_first, final_pitstop_at_end=False):
-    """Visit the waypoints in turn (stopping at each, dwell if it has one) for `duration` nominal seconds, pit-stop at first_round, +round_s, ..."""
+def unlocked_mode(run):
+    """unlocked-low / unlocked-high: go to the pose and sit there, brakes open, for `--duration`; an IR cue at --pit-first, then every --pit-every seconds
+    (the arm does not move: type the 7 temperatures any time until the next cue; unanswered readings are logged as temps_missing)."""
+    a = run.a
+    nm, q = UNLOCKED[a.mode]
+    ts = a.time_scale
+    run.phase = a.mode
+    print(f"\n=== {a.mode}: {nm}; moving there, then sitting for {a.duration * ts:.0f} s, IR cues at {a.pit_first * ts:.0f} s then every {a.pit_every * ts:.0f} s", flush=True)
+    run.go_q(q, M1_FRAC, label=f"to the pose ({nm})")
+    cues, t, n = [], a.pit_first * ts, 1
+    while t < a.duration * ts:
+        cues.append((t, f"IR READING #{n} NOW ({a.mode}, nominal {t:.0f} s of {a.duration * ts:.0f} s)", n))
+        t += a.pit_every * ts
+        n += 1
+    run.ev.add(a.mode, "phase_start", f"{nm}, sitting {a.duration * ts:.0f} s, {len(cues)} IR cues")
+    run.hold_for(a.duration * ts, cues=cues, label=a.mode, countdown=True)
+    run.ev.add(a.mode, "phase_end", "")
+
+
+def sweep_mode(run, label):
+    """M2 / M3: one joint at a time, forward and back at constant speed, for every kept speed. The others hold."""
+    a, r = run.a, run.r
+    run.phase = f"{label}_start"
+    run.go_q(MEASURE_Q, M1_FRAC, label="to the sweep start pose (MEASURE_Q: every joint's excursion stays inside the workspace there)")
+    q0 = run.qcur.copy()
+    dt = 1.0 / a.rate
+    for j0 in a.joints:
+        j = j0 - 1
+        run.phase = f"{label}_j{j0}"
+        rows = plan_speeds(a.speeds, a.travel, a.ramp_accel, run.d_j[j], a.max_torque)
+        kept = [p for p in rows if p[2]]
+        dropped = [p[0] for p in rows if not p[2]]
+        print(f"\n=== {label} joint {j0}: K_j {run.k_j[j]:g}, D_j {run.d_j[j]:g}; speeds kept {[p[0] for p in kept]}"
+              + (f", DROPPED {dropped} (damper torque passes the cap)" if dropped else ""), flush=True)
+        run.ev.add(run.phase, "joint_plan", f"K_j={run.k_j[j]:g} D_j={run.d_j[j]:g} kept={[p[0] for p in kept]} dropped={dropped}")
+        if not kept:
+            continue
+        lo, hi = C.HEAT_GUARD["joint_lower"][j] + 0.15, C.HEAT_GUARD["joint_upper"][j] - 0.15
+        side = 1 if (hi - q0[j]) >= (q0[j] - lo) else -1
+        if not lo <= q0[j] + side * a.travel <= hi:
+            print(f"  joint {j0} at {q0[j]:+.3f} rad has no room for {a.travel} rad (allowed {lo:.2f}..{hi:.2f}): skipped", flush=True)
+            run.ev.add(run.phase, "joint_skipped", "no room")
+            continue
+        try:
+            for v, _, _, _ in kept:
+                _, t_ramp, dist = ramp_law(v, a.travel, a.ramp_accel)
+                for cyc in range(a.cycles):
+                    for sgn in (+1, -1):                               # +1: away from q0 on `side`, -1: back
+                        start = q0[j] if sgn == +1 else q0[j] + side * a.travel
+                        direction = side * sgn
+                        n_pre, n_ramp = int(JR.PRE_S * a.rate), int(round(t_ramp * a.rate))
+                        run.ev.add(run.phase, "rest_start", f"v={v} dir={direction:+d} cycle={cyc + 1}")
+                        t0 = time.perf_counter()
+                        for k in range(1, n_pre + n_ramp + 1):
+                            ramp = k > n_pre
+                            if k == n_pre + 1:
+                                run.ev.add(run.phase, "ramp_start", f"v={v} dir={direction:+d} cycle={cyc + 1}")
+                            qt = q0.copy()
+                            qt[j] = start + (direction * dist((k - n_pre) * dt) if ramp else 0.0)
+                            run.qcur = qt
+                            run._jtick(qt)
+                            L._sleep_until(t0 + k * dt)
+                            lag = abs(qt[j] - float(r.joint_values[j]))
+                            if run.k_j[j] * lag > 1.15 * a.max_torque:
+                                raise JR.TorqueCap(f"K_j x lag = {run.k_j[j] * lag:.2f} N m passed {a.max_torque} at speed {v}, direction {direction:+d}")
+                        run.ev.add(run.phase, "ramp_end", f"v={v} dir={direction:+d} cycle={cyc + 1}")
+                print(f"  v {v:5.2f} rad/s done ({a.cycles} cycle(s))", flush=True)
+        except JR.TorqueCap as exc:
+            print(f"\n  STOPPED joint {j0}: {exc}. Back to the start pose, next joint.", flush=True)
+            run.ev.add(run.phase, "torque_cap", str(exc))
+            run.qcur = np.asarray(r.joint_values, dtype=float).copy()
+            run.go_q(q0, 0.05, label=f"back to the start pose after the torque cap")
+        else:
+            run.qcur = q0.copy()
+            run._jtick(run.qcur)
+        run.ev.add(run.phase, "joint_end", "")
+
+
+def joint_loop_phase(run, name, pts, frac, duration, first_round, round_s, ir_first):
+    """The joint loop through `pts` for `duration` nominal seconds, the busiest joint of each leg at `frac` of its speed limit; pit-stops at
+    first_round, +round_s, ... (the pit-stop is a joint move to MEASURE_Q). first_round = inf: no pit-stops."""
     run.phase = name
-    saved_v, saved_w = run.a.lin_speed, run.a.ang_speed
-    run.a.lin_speed, run.a.ang_speed = v, w
+    run.jfrac = frac
     t0 = time.perf_counter()
     due, n_ir, idx, legs = first_round, ir_first, 0, 0
-    run.ev.add(name, "phase_start", f"{len(wps)} waypoints, v {v} m/s, w {w} rad/s, {duration:.0f} s, pit-stops at {due:.0f}+k*{round_s:.0f} s")
-    print(f"\n=== {name}: {len(wps)} waypoints at {v} m/s / {w} rad/s for {duration:.0f} s (pit-stop first at {due:.0f} s, then every {round_s:.0f} s)", flush=True)
-    try:
-        while True:
-            wp = wps[idx % len(wps)]
-            nxt = Leg(run.cur, wp.pose(), v, run.a.accel, w)
-            nom = run.nominal(t0)
-            if due <= duration and nom + nxt.duration >= due:           # the leg would end after the pit-stop is due: stop for it now
-                run.pitstop(n_ir, f"{name}, nominal {nom:.0f} s of {duration:.0f} s")
-                n_ir += 1
-                due += round_s
-                continue
-            if nom >= duration:
-                break
-            run.go(wp, label=f"{name} {wp.name}")
-            legs += 1
-            if wp.dwell > 0:
-                run.ev.add(name, "dwell", f"{wp.name} {wp.dwell:.0f} s")
-                run.hold_for(wp.dwell, label=f"dwell {wp.name}")
-            idx += 1
-    finally:
-        run.a.lin_speed, run.a.ang_speed = saved_v, saved_w
+    run.ev.add(name, "phase_start", f"joint loop of {len(pts)} set points at {100 * frac:.0f} % of the joint speed limits, {duration:.0f} s"
+                                    + (f", pit-stops at {due:.0f}+k*{round_s:.0f} s" if due <= duration else ", no pit-stops"))
+    print(f"\n=== {name}: joint loop ({len(pts)} set points) at {100 * frac:.0f} % of the joint speed limits for {duration:.0f} s"
+          + (f" (pit-stop first at {due:.0f} s, then every {round_s:.0f} s)" if due <= duration else ""), flush=True)
+    while True:
+        nm, q = pts[idx % len(pts)]
+        nxt = JLeg(run.qcur, q, frac)
+        nom = run.nominal(t0)
+        if due <= duration and nom + nxt.duration >= due:
+            run.pitstop(n_ir, f"{name}, nominal {nom:.0f} s of {duration:.0f} s")
+            n_ir += 1
+            due += round_s
+            continue
+        if nom >= duration:
+            break
+        run.go_q(q, frac, label=f"{name} {nm}")
+        legs += 1
+        idx += 1
     run.ev.add(name, "phase_end", f"{legs} legs, {run.pitstops} pit-stops so far")
     return n_ir
 
 
-def shape_segment(run, key, target_s, v, ir_n):
-    """One ad-hoc segment: a closed shape traced a whole number of times, the hand pointing down, ~target_s seconds."""
-    path, v_eff, kappa = shape_speed(key, v)
-    if v_eff < v - 1e-9:
-        print(f"  {key}: speed lowered from {v:.3f} to {v_eff:.3f} m/s (the tightest curve would give {v * v * kappa:.2f} m/s^2, limit {C.LIM['max_accel']})")
-    v = v_eff
-    t_loop = path.length / v
-    n = max(1, int(round(target_s / t_loop)))
-    prof = TrapezoidProfile(path.length * n, v, run.a.accel)
-    start = L.Pose(path.point(0.0), C.DOWN)
-    run.phase = key
-    run.ev.add(key, "segment_start", f"{n} loops of {path.length:.2f} m, {prof.duration:.0f} s (asked {target_s:.0f} s)")
-    print(f"\n=== {key}: {n} loop(s), {prof.duration:.0f} s (asked {target_s:.0f}), v {v} m/s", flush=True)
-    run.go(start, v=run.a.approach_speed, label="to start of the shape")
-    run.stream(lambda t: L.Pose(path.point(prof.dist(t)), C.DOWN), prof.duration)
-    run.cur = L.Pose(path.point(path.length * n), C.DOWN)
-    run.ev.add(key, "segment_end", "")
-
-
-def loop_segment(run, wps, target_s, v, w, ir_n, name="twin_A"):
-    """The waypoint loop for about target_s seconds, then rest at a waypoint."""
-    run.phase = name
-    t0 = time.perf_counter()
-    run.ev.add(name, "segment_start", f"waypoint loop, asked {target_s:.0f} s")
-    print(f"\n=== {name}: waypoint loop at {v} m/s for about {target_s:.0f} s", flush=True)
-    saved = run.a.lin_speed, run.a.ang_speed
-    run.a.lin_speed, run.a.ang_speed = v, w
-    try:
-        i = 0
-        while time.perf_counter() - t0 < target_s:
-            wp = wps[i % len(wps)]
-            run.go(wp, label=wp.name)
-            if wp.dwell > 0:
-                run.hold_for(wp.dwell, label=f"dwell {wp.name}")
-            i += 1
-    finally:
-        run.a.lin_speed, run.a.ang_speed = saved
-    run.ev.add(name, "segment_end", f"{i} legs")
-
-
 # ----------------------------------------------------------------------------
-# Schedules (dry run, time scale)
+# Plan (dry run)
 # ----------------------------------------------------------------------------
-def protocol_plan(name, s):
-    """[(phase, kind, params)] with every time multiplied by the time scale s."""
-    if name == "run1":
-        return [("P1A hold low torque", "hold", dict(wp=Wp("hold low", (0.32, 0.00, 0.48)), duration=540 * s, cues=[60 * s, 240 * s, 420 * s])),
-                ("P1B hold high torque", "hold", dict(wp=Wp("hold high", (0.52, 0.25, 0.22), pitch=25), duration=660 * s, cues=[60 * s, 240 * s, 420 * s, 600 * s])),
-                ("P2A moderate motion", "loop", dict(wps=LOOP4, v=0.16, w=0.25, duration=900 * s, first=120 * s, rnd=180 * s)),
-                ("P2B fast motion", "loop", dict(wps=LOOP4, v=0.26, w=0.45, duration=900 * s, first=120 * s, rnd=180 * s))]
-    if name == "run2":
-        return [("R2 assembly duty cycle", "loop", dict(wps=TRIANGLE, v=0.20, w=0.35, duration=1440 * s, first=180 * s, rnd=180 * s))]
-    raise KeyError(name)
+def gains_for(a):
+    """(stiffness, damping) the mode will run with: the mode's default unless --stiffness / --damping; None = the controller's own."""
+    ks0, ds0 = GAINS.get(a.mode, (None, None))
+    return (a.stiffness if a.stiffness is not None else ks0), (a.damping if a.damping is not None else ds0)
 
 
-def describe(args):
-    print("\nSCHEDULE (seconds counted from the start of each phase)")
-    if args.protocol:
-        plan = protocol_plan(args.protocol, args.time_scale)
-        for ph, kind, p in plan:
-            if kind == "hold":
-                print(f"  {ph:24s} hold at {p['wp'].pos} pitch {p['wp'].pitch:+.0f}  {p['duration']:.0f} s, IR cues at +{[round(c) for c in p['cues']]} s")
-            else:
-                print(f"  {ph:24s} {len(p['wps'])}-waypoint loop at {p['v']} m/s / {p['w']} rad/s  {p['duration']:.0f} s, pit-stops at {p['first']:.0f} s then every {p['rnd']:.0f} s")
+def mode_legs(a):
+    """[(name, q0, q1, frac)]: every straight joint-space move of the mode's motion between set points (the sweeps' excursions are listed
+    with frac None: their speed is the sweep speed). The arm starts from the ready pose (homing)."""
+    legs = []
+    if a.mode == "M1":
+        seq = [("ready", C.READY_Q)] + M1_POSES
+        for (_, q0), (n1, q1) in zip(seq[:-1], seq[1:]):
+            legs.append((f"to {n1}", q0, q1, M1_FRAC))
+    elif a.mode in ("M2", "M3"):
+        legs.append(("to the sweep start pose", C.READY_Q, MEASURE_Q, M1_FRAC))
+        for j0 in a.joints:
+            j = j0 - 1
+            lo, hi = C.HEAT_GUARD["joint_lower"][j] + 0.15, C.HEAT_GUARD["joint_upper"][j] - 0.15
+            q0 = MEASURE_Q.copy()
+            side = 1 if (hi - q0[j]) >= (q0[j] - lo) else -1
+            q1 = q0.copy()
+            q1[j] += side * a.travel
+            legs.append((f"sweep j{j0}", q0, q1, None))
+    elif a.mode in UNLOCKED:
+        legs.append((f"to {a.mode} pose", C.READY_Q, UNLOCKED[a.mode][1], M1_FRAC))
     else:
-        print(f"  pattern {args.pattern}: segments of {args.seg_min * args.time_scale:.0f} to {args.seg_max * args.time_scale:.0f} s, a pit-stop after each; "
-              f"{'until q / Ctrl+C' if not args.segments else str(args.segments) + ' segment(s)'}")
-    print(f"  start: {'from where the arm is (--no-home)' if args.no_home else 'homes first (joint move to the ready pose, skipped if already there)'}")
-    print(f"  pit-stop: {args.pit_stop}, minimum {args.pause_s:.0f} s at POSE_MEASURE {POSE_MEASURE['pos']}")
+        pts = scaled_loop(1.0 if a.mode == "M4" else a.delta_scale)
+        legs.append(("to " + pts[0][0], C.READY_Q, pts[0][1], a.joint_speed_fraction))
+        seq = pts + [pts[0]]
+        for (n0, q0), (n1, q1) in zip(seq[:-1], seq[1:]):
+            legs.append((f"{n0} to {n1}", q0, q1, a.joint_speed_fraction))
+        if a.mode in TWIN_SCALE:
+            for k, (nm, q) in enumerate(pts):
+                legs.append((f"{nm} to POSE_MEASURE", q, MEASURE_Q, a.joint_speed_fraction))
+                legs.append((f"POSE_MEASURE to {pts[(k + 1) % len(pts)][0]}", MEASURE_Q, pts[(k + 1) % len(pts)][1], a.joint_speed_fraction))
+    return legs
 
 
-def table_of_legs(args):
-    """Every distinct leg of the chosen schedule with its planned time, peak speed, acceleration and rotation rate; refuses a plan outside the limits."""
-    problems, rows = [], []
-
-    def add(name, wps, v, w):
-        prev = rel_pose(POSE_MEASURE["pos"])
-        seq = list(wps) + [MEASURE]
-        poses = [wp.pose() for wp in seq]
-        cur = prev
-        for wp, pose in zip(seq, poses):
-            leg = Leg(cur, pose, v, args.accel, w)
-            rows.append((name, wp.name, leg.length, np.degrees(leg.ang), leg.duration, leg.v_peak, leg.a_peak, np.degrees(leg.w_peak)))
-            try:                          # the whole straight line, not just its end: the workspace is not convex (inner radius)
-                L.check_bounds(pose.position)
-                L.check_path(np.linspace(cur.position, pose.position, max(2, int(leg.length / 0.005) + 1)), f"the move to {wp.name}")
-            except ValueError as exc:
-                problems.append(f"{name} {wp.name}: {exc}")
-            cur = pose
-            if v > C.LIM["max_lin_speed"] + 1e-9:
-                problems.append(f"{name}: speed {v} above the cap {C.LIM['max_lin_speed']}")
-            if args.accel > C.LIM["max_accel"] + 1e-9:
-                problems.append(f"{name}: --accel {args.accel} above max_accel {C.LIM['max_accel']}")
-            if w > C.LIM["ang_speed"] + 1e-9 and w > 0.45:
-                problems.append(f"{name}: angular speed {w} unusually high")
-
-    if args.protocol == "run1":
-        add("P2A", LOOP4, 0.16, 0.25)
-        add("P2B", LOOP4, 0.26, 0.45)
-        for nm, wp in (("P1A", Wp("hold low", (0.32, 0.00, 0.48))), ("P1B", Wp("hold high", (0.52, 0.25, 0.22), pitch=25))):
-            rows.append((nm, wp.name, float(np.linalg.norm(np.array(wp.pos) - np.array(POSE_MEASURE["pos"]))), wp.tilt_deg(), float("nan"), args.approach_speed, float("nan"), float("nan")))
-            try:
-                L.check_bounds(wp.pos)
-            except ValueError as exc:
-                problems.append(f"{nm}: {exc}")
-    elif args.protocol == "run2":
-        add("R2", TRIANGLE, 0.20, 0.35)
+def describe(a):
+    print(f"\nMODE {a.mode}")
+    ts = a.time_scale
+    if a.mode == "M1":
+        print(f"  {len(M1_POSES)} holds of {a.settle_s * ts:.0f} s settling + {a.hold_s * ts:.0f} s logged, moves at {100 * M1_FRAC:.0f} % of the joint limits: "
+              + ", ".join(n for n, _ in M1_POSES))
+    elif a.mode in ("M2", "M3"):
+        ks, ds = gains_for(a)
+        print(f"  joints {a.joints}, speeds {a.speeds} rad/s, travel {a.travel} rad, {a.cycles} cycle(s) of forward + back per speed, rest {JR.PRE_S:.0f} s before each ramp")
+        print(f"  gains: nullspace.stiffness {'(controller)' if ks is None else ks}, nullspace.damping {'(controller)' if ds is None else ds}; "
+              f"torque cap {a.max_torque} N m (damper torque D_j v + {JR.F_MARGIN} N m margin must stay under it)")
+    elif a.mode in UNLOCKED:
+        print(f"  {UNLOCKED[a.mode][0]}: the arm sits at the pose with the brakes open (no motion) for {a.duration * ts:.0f} s, IR cue at {a.pit_first * ts:.0f} s then every "
+              f"{a.pit_every * ts:.0f} s ({a.pit_stop}: {'type the 7 temperatures any time until the next cue' if a.pit_stop == 'enter' and not a.no_temps else 'cues only, no temperatures asked'})")
     else:
-        if args.pattern in ("twin_A", "mix", "mix_wide"):
-            add("twin_A", LOOP4, args.lin_speed, args.ang_speed)
-        for key in pattern_shapes(args.pattern):
-            path, v_eff, kappa = shape_speed(key, args.lin_speed)
-            lo, hi = path.pts.min(axis=0), path.pts.max(axis=0)
-            rows.append((key + ("*" if v_eff < args.lin_speed - 1e-9 else ""), "shape", path.length, 0.0, path.length / v_eff, v_eff, v_eff ** 2 * kappa, 0.0))
-            try:                          # every point of the shape, not its box (lab_common.check_path)
-                L.check_bounds(path.pts[0])
-                L.check_path(path.pts, f"the shape {key}")
-            except ValueError as exc:
-                problems.append(f"{key}: {exc}")
-    print("\nMOTIONS (what the arm will do, one line per move; the hand always stops at the end of a move)")
-    print(f"  {'motion':8s} {'moves to':22s} {'length':>8s} {'wrist turn':>10s} {'takes':>7s} {'top speed':>10s} {'top accel':>10s} {'wrist rate':>11s}")
-    print(f"  {'':8s} {'':22s} {'(m)':>8s} {'(deg)':>10s} {'(s)':>7s} {'(m/s)':>10s} {'(m/s^2)':>10s} {'(deg/s)':>11s}")
-    nn = lambda v, f: "-" if v != v else format(v, f)
-    for r_ in rows:
-        print(f"  {r_[0]:8s} {r_[1]:22s} {nn(r_[2], '8.3f'):>8s} {nn(r_[3], '10.1f'):>10s} {nn(r_[4], '7.1f'):>7s} {nn(r_[5], '10.3f'):>10s} {nn(r_[6], '10.2f'):>10s} {nn(r_[7], '11.1f'):>11s}")
-    if any(r_[0].endswith("*") for r_ in rows):
-        print("  * = slower than you asked: the curve is tight, so the script lowers the speed to keep the acceleration under the limit")
-    print("  '-' = not applicable (a hold has no timing here; its length is the way from the measuring pose)")
-    print("  wrist tilt at the corners (degrees from straight down): " + ", ".join(f"{wp.name.split()[0]} {wp.tilt_deg():.0f}" for wp in LOOP4 + TRIANGLE))
+        print(f"  joint loop of {len(JLOOP)} set points, delta q x {1.0 if a.mode == 'M4' else a.delta_scale:g} about the loop centre, joint speed fraction "
+              f"{a.joint_speed_fraction:g}, {a.duration * ts:.0f} s"
+              + (f", pit-stop at {a.pit_first * ts:.0f} s then every {a.pit_every * ts:.0f} s ({a.pit_stop})" if a.mode in TWIN_SCALE else ", no pit-stops"))
+    print(f"  start: {'from where the arm is (--no-home)' if a.no_home else 'homes first (joint move to the ready pose, skipped if already there)'}")
+
+
+def sweep_plan_table(a, problems):
+    ks_s, ds_s = gains_for(a)
+    ks = (ks_s if ks_s is not None else DEFAULT_STIFFNESS) * WEIGHTS
+    ds = (ds_s if ds_s is not None else DEFAULT_DAMPING) * WEIGHTS
+    total = 0.0
+    print(f"\nSWEEPS (K_j = stiffness x weight, D_j = damping x weight; a speed is dropped when D_j x v + {JR.F_MARGIN} N m passes {a.max_torque} N m)")
+    print(f"  {'joint':>5} {'K_j':>7} {'D_j':>6}  " + "  ".join(f"{v:>6.2f}" for v in a.speeds) + "   [s per speed: forward + back, all cycles]")
+    for j0 in a.joints:
+        j = j0 - 1
+        rows = plan_speeds(a.speeds, a.travel, a.ramp_accel, ds[j], a.max_torque)
+        cells = []
+        for v, t, kept, _ in rows:
+            cells.append(f"{2 * a.cycles * (JR.PRE_S + t):6.0f}" if kept else "  drop")
+            total += 2 * a.cycles * (JR.PRE_S + t) if kept else 0
+        print(f"  {j0:5d} {ks[j]:7.1f} {ds[j]:6.1f}  " + "  ".join(cells))
+        if a.max_torque / ks[j] > JOINT_LEAD_MAX:
+            problems.append(f"sweep j{j0}: the torque cap {a.max_torque} N m allows a lag of {a.max_torque / ks[j]:.2f} rad > the lead guard {JOINT_LEAD_MAX}: raise the stiffness or lower --max-torque")
+    top = max(a.speeds)
+    d_ok = (a.max_torque - JR.F_MARGIN) / top          # largest D_j [N m s/rad] that keeps the top speed
+    print(f"  about {total / 60:.1f} min of sweeping. To keep {top:g} rad/s the joint damping D_j must be at most {d_ok:.2f} N m s/rad: nullspace.damping at most "
+          f"{d_ok / WEIGHTS[0]:.3f} (j1 to j4), {d_ok / WEIGHTS[4]:.3f} (j5), {d_ok / WEIGHTS[5]:.3f} (j6), {d_ok / WEIGHTS[6]:.3f} (j7)")
+    if all(plan_speeds(a.speeds, a.travel, a.ramp_accel, ds[j0 - 1], a.max_torque)[i][2] is False for j0 in a.joints for i in range(len(a.speeds))):
+        problems.append("every speed is dropped for every joint: lower --damping")
+
+
+def table_of_legs(a):
+    """Every straight joint move of the mode with its planned time and the joints' peak speed and acceleration; refuses a plan outside the limits."""
+    problems, jrows = [], []
+    legs = mode_legs(a)
+    g = C.HEAT_GUARD
+    for name, q0, q1, frac in legs:
+        for q in (q0, q1):
+            m_ = np.minimum(q - g["joint_lower"], g["joint_upper"] - q)
+            if np.any(m_ < g["range_margin"] + 0.1):
+                problems.append(f"{name}: a joint within {g['range_margin'] + 0.1:.2f} rad of its range")
+                break
+        if frac is None:
+            continue
+        leg = JLeg(q0, q1, frac)
+        jrows.append((name, leg))
+        if np.any(leg.peak_frac > g["speed_fraction"]):
+            problems.append(f"{name}: joint speed above the guard")
+    if a.mode in ("M2", "M3"):
+        sweep_plan_table(a, problems)
+        for name, q0, q1, _ in legs:
+            m_ = np.minimum(q1 - g["joint_lower"], g["joint_upper"] - q1)
+            if np.any(m_ < 0.15):
+                problems.append(f"{name}: the excursion ends within 0.15 rad of a joint range")
+    if jrows:
+        print("\nJOINT MOVES (joint_impedance_controller; every joint starts and stops together; % = of that joint's speed limit, the guard stops at "
+              f"{100 * g['speed_fraction']:.0f} %)")
+        print(f"  {'move':34s} {'takes':>6s}   peak speed j1..j7 [% of limit]           peak accel j1..j7 [rad/s^2]")
+        for name, leg in jrows:
+            print(f"  {name:34s} {leg.duration:5.1f}s   " + " ".join(f"{100 * v:3.0f}" for v in leg.peak_frac) + "      " + " ".join(f"{v:4.1f}" for v in leg.acc))
     return problems
 
 
-def _reach_line(name, fails, peak, lim, margin_min, warn):
-    """One plain line per motion: reachable?, the fastest joint against its stop speed, the joint nearest its end against the warning distance."""
-    if fails:
-        return f"  {name:16s} NOT REACHABLE at {fails} point(s) of the path"
-    jf = int(np.argmax(peak / lim))
-    jm = int(np.argmin(margin_min))
-    flag = []
-    if peak[jf] > lim[jf]:
-        flag.append("TOO FAST for the guard")
-    if margin_min[jm] < warn:
-        flag.append("TOO CLOSE to a joint end")
-    return (f"  {name:16s} reachable. Furthest joint: j{jf + 1} {peak[jf]:.2f} rad/s (stop at {lim[jf]:.2f}). "
-            f"Closest to its end: j{jm + 1} {margin_min[jm]:.2f} rad (warns under {warn:.2f}).  " + ("; ".join(flag) if flag else "OK"))
-
-
-def check_reach(args):
-    """Inverse kinematics along every leg (Pinocchio, inside the image): joint-range proximity and an ESTIMATE of the joint speeds."""
+def check_reach(a):
+    """Forward kinematics (Pinocchio, inside the image) along every straight joint-space leg: the TCP against the workspace."""
     try:
         import pinocchio as pin
     except ImportError:
-        print("\n(--check-reach needs Pinocchio: run it inside the image, './fr3 run fake 19_heat_cycle.py ... --dry-run --check-reach')")
+        print("\n(--check-reach needs Pinocchio: run it inside the image, './fr3 run fake 19 ... --dry-run --check-reach')")
         return []
     urdf = os.environ.get("FR3_URDF", "/home/ros/data/urdf/fr3.urdf")
     if not os.path.exists(urdf):
@@ -658,91 +690,33 @@ def check_reach(args):
     model = pin.buildReducedModel(model, [model.getJointId(n) for n in model.names if n.startswith("fr3_finger")], np.zeros(model.nq))
     data = model.createData()
     fid = model.getFrameId("fr3_hand_tcp")
-    g = C.HEAT_GUARD
-
-    def ik(pose, q0):
-        target = pin.SE3(pose.orientation.as_matrix(), np.asarray(pose.position))
-        q = q0.copy()
-        for _ in range(200):
-            pin.framesForwardKinematics(model, data, q)
-            err = pin.log6(data.oMf[fid].actInv(target)).vector
-            if np.linalg.norm(err) < 1e-5:
-                return q, True
-            J = pin.computeFrameJacobian(model, data, q, fid, pin.LOCAL)
-            dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), err)
-            nul = (np.eye(7) - np.linalg.pinv(J) @ J) @ (0.2 * (C.READY_Q - q))        # drift toward the ready pose in the nullspace (what CRISP's nullspace does)
-            q = pin.integrate(model, q, 0.5 * dq + nul * 0.05)
-        return q, False
-
-    legs = []
-    def seq(name, wps, v, w):
-        legs.append((name, wps, v, w))
-    if args.protocol == "run1":
-        seq("P2A", LOOP4 * 2, 0.16, 0.25), seq("P2B", LOOP4 * 2, 0.26, 0.45)
-        seq("P1A", [Wp("hold low", (0.32, 0.00, 0.48))], args.approach_speed, 0.3)
-        seq("P1B", [Wp("hold high", (0.52, 0.25, 0.22), pitch=25)], args.approach_speed, 0.3)
-    elif args.protocol == "run2":
-        seq("R2", TRIANGLE * 2, 0.20, 0.35)
-    elif args.pattern in ("twin_A", "mix", "mix_wide"):
-        seq("twin_A", LOOP4 * 2, args.lin_speed, args.ang_speed)
-    shapes = pattern_shapes(args.pattern)
-    problems, hz = [], 50.0
-    print("\nCAN THE ARM DO IT? (the arm's joint angles are calculated along every move; the joint speeds are only an ESTIMATE)")
-    print("  'furthest joint' = the joint turning fastest, against the speed at which this script would stop the run;")
-    print("  'closest to its end' = the joint that comes nearest to its mechanical end, against the distance at which the script stops the run")
-    for name, wps, v, w in legs:
-        q = C.READY_Q.copy()
-        cur = rel_pose(POSE_MEASURE["pos"])
-        q, ok = ik(cur, q)
-        peak, margin_min, fails, qs = np.zeros(7), np.full(7, np.inf), 0, []
-        for wp in list(wps) + [MEASURE]:
-            leg = Leg(cur, wp.pose(), v, args.accel, w)
-            ts = np.arange(0, leg.duration, 1.0 / hz)
-            for t in ts:
-                q2, ok = ik(leg.pose(t), q)
-                if not ok:
-                    fails += 1
-                else:
-                    peak = np.fmax(peak, np.abs(q2 - q) * hz)
-                    margin_min = np.fmin(margin_min, np.minimum(q2 - g["joint_lower"], g["joint_upper"] - q2))
-                    q = q2
-            cur = wp.pose()
-        lim = g["speed_fraction"] * g["joint_speed_limit"]
-        print(_reach_line(name, fails, peak, lim, margin_min, g["range_margin"] + 0.15 if False else g["range_margin"]))
-        if fails:
-            problems.append(f"{name}: not reachable at {fails} sample(s)")
-        if np.any(peak > lim):
-            problems.append(f"{name}: estimated joint speed above the guard on joint(s) {(np.where(peak > lim)[0] + 1).tolist()}")
-        if np.any(margin_min < g["range_margin"]):
-            problems.append(f"{name}: within {g['range_margin']} rad of a joint limit on joint(s) {(np.where(margin_min < g['range_margin'])[0] + 1).tolist()}")
-    for key in shapes:                                  # circles and figure-8s: the whole closed path, hand down, at the speed the script will use
-        path, v_eff, _ = shape_speed(key, args.lin_speed)
-        prof = TrapezoidProfile(path.length, v_eff, args.accel)
-        q, ok = ik(L.Pose(path.point(0.0), C.DOWN), C.READY_Q.copy())
-        peak, margin_min, fails = np.zeros(7), np.full(7, np.inf), 0
-        for t in np.arange(0, prof.duration, 1.0 / hz):
-            q2, ok = ik(L.Pose(path.point(prof.dist(t)), C.DOWN), q)
-            if not ok:
-                fails += 1
-            else:
-                peak = np.fmax(peak, np.abs(q2 - q) * hz)
-                margin_min = np.fmin(margin_min, np.minimum(q2 - g["joint_lower"], g["joint_upper"] - q2))
-                q = q2
-        lim = g["speed_fraction"] * g["joint_speed_limit"]
-        print(_reach_line(key, fails, peak, lim, margin_min, g["range_margin"] + 0.15))
-        if fails:
-            problems.append(f"{key}: not reachable at {fails} sample(s)")
-        if np.any(peak > lim):
-            problems.append(f"{key}: estimated joint speed above the guard on joint(s) {(np.where(peak > lim)[0] + 1).tolist()}")
-        warn = g["range_margin"] + 0.15                 # the IK estimate is optimistic by up to 0.12 rad on j4 (the real nullspace posture differs): sim measured 0.11 where this said 0.23
-        if np.any(margin_min < warn):
-            problems.append(f"{key}: within {warn:.2f} rad of a joint limit on joint(s) {(np.where(margin_min < warn)[0] + 1).tolist()} (the guard aborts at {g['range_margin']})")
+    problems = []
+    print("\nCAN THE ARM DO IT? (forward kinematics along every straight joint-space move: the hand against the workspace)")
+    bad, rmin, rmax, azmax, zmin, zmax = 0, 9.0, 0.0, 0.0, 9.0, 0.0
+    for name, q0, q1, _ in mode_legs(a):
+        for u in np.linspace(0, 1, 101):
+            pin.framesForwardKinematics(model, data, q0 + u * (q1 - q0))
+            p = data.oMf[fid].translation
+            rr, az = float(np.hypot(p[0], p[1])), float(abs(np.degrees(np.arctan2(p[1], p[0]))))
+            rmin, rmax, azmax, zmin, zmax = min(rmin, rr), max(rmax, rr), max(azmax, az), min(zmin, p[2]), max(zmax, p[2])
+            if C.workspace_violation(p):
+                bad += 1
+    print(f"  TCP along all moves: radius {rmin:.3f}..{rmax:.3f} m, azimuth within +-{azmax:.0f} deg, z {zmin:.3f}..{zmax:.3f} m: "
+          + (f"OUTSIDE the workspace at {bad} sample(s)" if bad else "inside the workspace"))
+    if bad:
+        problems.append(f"the TCP leaves the workspace at {bad} sample(s)")
+    if a.mode in TWIN_SCALE:
+        pin.framesForwardKinematics(model, data, MEASURE_Q)
+        dm = float(np.linalg.norm(data.oMf[fid].translation - np.array(POSE_MEASURE_POS)))
+        print(f"  MEASURE_Q gives POSE_MEASURE within {dm * 1000:.1f} mm")
+        if dm > 0.005:
+            problems.append(f"MEASURE_Q is {dm * 1000:.0f} mm from POSE_MEASURE in this URDF")
     return problems
 
 
 # ----------------------------------------------------------------------------
 def home_first(r, ev, speed):
-    """Go to the READY joint configuration (like 08_home.py: joint trajectory, slow, unchecked against obstacles), then hand over to the Cartesian controller."""
+    """Go to the READY joint configuration (like 08_home.py: joint trajectory, slow), then the joint impedance controller takes over."""
     q = np.asarray(r.joint_values, dtype=float)
     err = float(np.abs(C.READY_Q - q).max())
     if err < 0.05:
@@ -750,7 +724,7 @@ def home_first(r, ev, speed):
         ev.add("start", "home_skipped", f"largest joint difference {np.degrees(err):.1f} deg")
         return
     T = max(5.0, err / speed)
-    print(f"[heat] HOMING first: largest joint move {np.degrees(err):.0f} deg, {T:.0f} s, then the pattern starts. Workspace clear, user stop in hand. (--no-home skips this)", flush=True)
+    print(f"[heat] HOMING first: largest joint move {np.degrees(err):.0f} deg, {T:.0f} s, then the test starts. Workspace clear, user stop in hand. (--no-home skips this)", flush=True)
     ev.add("start", "home_start", f"largest joint move {np.degrees(err):.0f} deg, {T:.0f} s")
     L.ensure_controller(r, "joint_trajectory_controller")
     try:
@@ -759,92 +733,130 @@ def home_first(r, ev, speed):
         print("\n[heat] interrupted: the trajectory was cancelled, the arm stops here.")
         raise
     L.hold(r)
-    L.settle_target(r, r.end_effector_pose)       # the Cartesian controller latches the home pose, not an older target
-    L.ensure_controller(r, C.CARTESIAN_CONTROLLER)
-    ev.add("start", "home_end", f"TCP {np.round(r.end_effector_pose.position, 3).tolist()}")
-    print("[heat] home reached, Cartesian controller active", flush=True)
+    ev.add("start", "home_end", f"q {np.round(np.asarray(r.joint_values, dtype=float), 3).tolist()}")
+    print("[heat] home reached", flush=True)
 
 
-def set_gains(kp, kr):
-    import subprocess
-    for kind, val in (("k_pos", kp), ("k_rot", kr)):
-        for ax in "xyz":
-            out = subprocess.run(["ros2", "param", "set", "/cartesian_impedance_controller", f"task.{kind}_{ax}", f"{float(val):.1f}"],
-                                 capture_output=True, text=True, timeout=30)
-            if "successful" not in out.stdout:
-                raise SystemExit(f"could not set task.{kind}_{ax}: {out.stdout.strip()} {out.stderr.strip()}")
-    print(f"[heat] Cartesian gains set: k_pos {kp:g} N/m, k_rot {kr:g} N m/rad")
+def set_joint_gains(r, stiffness, damping):
+    """Set nullspace.stiffness / nullspace.damping of the joint impedance controller (None = leave it), through the same parameter client that reads them
+    (the `ros2 param set` command line failed with 'Node not found' on a stack with its own domain, 2026-12-03)."""
+    params = [(f"nullspace.{name}", float(val)) for name, val in (("stiffness", stiffness), ("damping", damping)) if val is not None]
+    if params:
+        try:
+            r.joint_controller_parameters_client.set_parameters(params)
+        except Exception as exc:  # noqa: BLE001
+            raise SystemExit(f"could not set {[n for n, _ in params]}: {exc}") from None
+    print(f"[heat] joint gains set: nullspace.stiffness {stiffness if stiffness is not None else '(unchanged)'}, nullspace.damping {damping if damping is not None else '(unchanged)'}")
+
+
+def read_joint_gains(r):
+    """(stiffness, damping, weights) of the joint impedance controller as far as they can be read, else the controllers_real.yaml defaults."""
+    names = ["nullspace.stiffness", "nullspace.damping"] + [f"nullspace.weights.{n}.value" for n in C.JOINT_NAMES]
+    try:
+        v = r.joint_controller_parameters_client.get_parameters(names)
+    except Exception as exc:  # noqa: BLE001
+        print(f"(could not read the joint gains: {exc}; using the file defaults)")
+        v = [None] * len(names)
+    st = float(v[0]) if v[0] is not None else DEFAULT_STIFFNESS
+    dm = float(v[1]) if v[1] is not None else DEFAULT_DAMPING
+    w = np.array([float(x) if x is not None else d for x, d in zip(v[2:], WEIGHTS)])
+    return st, dm, w
 
 
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    g = ap.add_mutually_exclusive_group()
-    g.add_argument("--protocol", choices=["run1", "run2"], help="the digital twin team's scenario")
-    g.add_argument("--pattern", choices=PATTERNS, help="ad-hoc pattern (default mix when neither is given)")
-    ap.add_argument("--profile", default="heat", help="limits profile of lab_config.py (default heat; real = the slow real caps)")
-    ap.add_argument("--segments", type=int, default=0, help="--pattern: number of segments (0 = until q or Ctrl+C)")
-    ap.add_argument("--seg-min", type=float, default=120.0, help="--pattern: shortest segment [s]")
-    ap.add_argument("--seg-max", type=float, default=180.0, help="--pattern: longest segment [s]")
-    ap.add_argument("--seed", type=int, default=None, help="--pattern: seed of the random segment lengths")
-    ap.add_argument("--pit-stop", choices=["enter", "auto"], default="enter", help="enter (default): wait for Enter after --pause-s; auto: exactly --pause-s")
+    ap.add_argument("--mode", choices=MODES, required=True, help="M1 holds, M2 stiff sweeps, M3 low-gain sweeps, M4 the joint loop, unlocked-low / unlocked-high the arm just sitting (low / high torque pose), twin_low / twin_med / twin_high the joint loop with a small / medium / full delta q")
+    ap.add_argument("--hold-s", type=float, default=10.0, help="M1: seconds of each hold")
+    ap.add_argument("--settle-s", type=float, default=3.0, help="M1: seconds of settling before each logged hold")
+    ap.add_argument("--speeds", nargs="+", type=float, default=[0.05, 0.10, 0.20, 0.40], help="M2 / M3: joint speeds [rad/s], each 0 < v <= 0.6")
+    ap.add_argument("--joints", nargs="+", type=int, default=list(range(1, 8)), help="M2 / M3: joints to sweep (default 1 to 7)")
+    ap.add_argument("--travel", type=float, default=0.5, help="M2 / M3: rad moved at each speed, forward and back (0.1 to 0.8)")
+    ap.add_argument("--ramp-accel", type=float, default=0.5, help="M2 / M3: acceleration of the target at the start of each ramp [rad/s^2] (a gentle start keeps the spring-damper torque under the cap at 0.40 rad/s)")
+    ap.add_argument("--cycles", type=int, default=2, help="M2 / M3: forward + back cycles per speed")
+    ap.add_argument("--max-torque", type=float, default=3.5, help="M2 / M3: drop a speed / stop a joint when the spring-damper torque would pass this [N m] (the controller clips at 5; at most 4.5)")
+    ap.add_argument("--rate", type=float, default=100.0, help="M2 / M3: target update rate [Hz]")
+    ap.add_argument("--stiffness", type=float, default=None, help="M2 / M3: nullspace.stiffness to set (M2 keeps the controller's, M3 uses 2.0); restored at the end")
+    ap.add_argument("--damping", type=float, default=None, help="M2 / M3: nullspace.damping to set (M2 0.1, M3 0.05); restored at the end")
+    ap.add_argument("--delta-scale", type=float, default=None, help="twin_*: delta q about the loop centre as a fraction of the full loop (twin_low 0.25, twin_med 0.5, twin_high 1.0)")
+    ap.add_argument("--duration", type=float, default=None, help="M4 / twin_* / unlocked-*: seconds of the joint loop or of the sitting (M4 120, unlocked-* 600, twin_* 900)")
+    ap.add_argument("--joint-speed-fraction", type=float, default=0.20, help="M4 / twin_*: the busiest joint of each leg peaks at this fraction of its speed limit")
+    ap.add_argument("--pit-first", type=float, default=120.0, help="twin_* / unlocked-*: seconds until the first pit-stop / IR cue")
+    ap.add_argument("--pit-every", type=float, default=180.0, help="twin_* / unlocked-*: seconds between pit-stops / IR cues")
+    ap.add_argument("--pit-stop", choices=["enter", "auto"], default="enter", help="twin_*: enter (default): wait for Enter after --pause-s; auto: exactly --pause-s")
+    ap.add_argument("--pause-s", type=float, default=15.0, help="twin_*: seconds held at POSE_MEASURE before Enter counts / the automatic pause")
+    ap.add_argument("--no-temps", action="store_true", help="twin_* / unlocked-*, enter mode: do not ask for the 7 joint temperatures at the pit-stops")
     ap.add_argument("--no-home", action="store_true", help="do not go to the ready pose first: start from where the arm is (default: home first, like 08_home.py)")
     ap.add_argument("--home-speed", type=float, default=0.2, help="largest joint speed of the homing move [rad/s] (minimum 5 s)")
-    ap.add_argument("--no-temps", action="store_true", help="enter mode: do not ask for the 7 joint temperatures at the readings (Enter alone then just continues)")
-    ap.add_argument("--pause-s", type=float, default=15.0, help="seconds held at POSE_MEASURE before Enter counts / the automatic pause")
-    ap.add_argument("--time-scale", type=float, default=1.0, help="multiply every schedule time (phases, rounds, cues, segments): 0.05 = a 20 times faster rehearsal. Speeds are not scaled")
-    ap.add_argument("--accel", type=float, default=0.5, help="acceleration of the legs [m/s^2] (must not exceed max_accel of the profile)")
-    ap.add_argument("--approach-speed", type=float, default=0.08, help="speed of the approach to the first pose and the holds [m/s]")
-    ap.add_argument("--k-pos", type=float, default=900.0, help="Cartesian stiffness set before the run [N/m] (900 is the controller's maximum; in the sim the lag at 0.25 m/s is 70 mm at 600, the guard allows 80)")
-    ap.add_argument("--k-rot", type=float, default=20.0, help="Cartesian rotational stiffness [N m/rad]")
-    ap.add_argument("--keep-gains", action="store_true", help="do not change the controller gains")
-    ap.add_argument("--guard-speed-fraction", type=float, default=None, help="fraction of the joint speed limits at which the guard aborts (default from lab_config.HEAT_GUARD, 0.70); lower it to test the guard")
-    ap.add_argument("--guard-lead-mm", type=float, default=None, help="the lead guard: abort when the hand is further than this behind the streamed target [mm] (default 80 from HEAT_GUARD; the controller itself clips at 100). Faster runs lag more")
+    ap.add_argument("--time-scale", type=float, default=1.0, help="multiply the hold, duration and pit-stop times: 0.05 = a 20 times faster rehearsal. Speeds are not scaled")
+    ap.add_argument("--guard-speed-fraction", type=float, default=None, help="fraction of the joint speed limits at which the guard aborts (default from lab_config.HEAT_GUARD, 0.70)")
+    ap.add_argument("--guard-lead-rad", type=float, default=None, help="the lead guard: abort when a joint is further than this from its streamed target [rad] (default 0.20; the gate clips at 0.25). Lower it to test the guard")
     ap.add_argument("--no-guard", action="store_true", help="do not abort on the guards (they are still measured and printed): sim only")
     ap.add_argument("--payload-kg", type=float, default=None, help="the weight in the gripper: only recorded. Set it in Desk too")
     ap.add_argument("--name", default="heat", help="name of the output files (events and temperatures)")
-    ap.add_argument("--events", action="store_true", help="also write the events file (a timeline of every phase, move and pause; off by default: only the typed temperatures are saved)")
-    ap.add_argument("--dry-run", action="store_true", help="print the schedule and the leg table, no robot, no ROS")
-    ap.add_argument("--check-reach", action="store_true", help="with --dry-run, inside the image: inverse kinematics along the legs")
+    ap.add_argument("--no-events", action="store_true", help="do not write the events file")
+    ap.add_argument("--dry-run", action="store_true", help="print the plan, no robot, no ROS")
+    ap.add_argument("--check-reach", action="store_true", help="with --dry-run, inside the image: forward kinematics along the moves")
     L.add_common_args(ap)
     return ap
 
 
-def main():
-    a = build_parser().parse_args()
-    if a.protocol is None and a.pattern is None:
-        a.pattern = "mix"
+def check_args(a):
     if a.home_speed <= 0 or a.home_speed > 0.5:
         raise SystemExit("--home-speed must be in (0, 0.5] rad/s")
     if a.time_scale <= 0:
         raise SystemExit("--time-scale must be > 0")
     if a.pause_s < 0:
         raise SystemExit("--pause-s must be >= 0")
-    if a.seg_min <= 0 or a.seg_max < a.seg_min:
-        raise SystemExit("--seg-min and --seg-max must satisfy 0 < seg-min <= seg-max")
-    if a.accel > C.LIM["max_accel"]:
-        raise SystemExit(f"--accel {a.accel} above max_accel {C.LIM['max_accel']} of the '{a.profile}' profile")
-    if a.lin_speed > C.LIM["max_lin_speed"]:
-        raise SystemExit(f"--lin-speed {a.lin_speed} above the cap {C.LIM['max_lin_speed']} of the '{a.profile}' profile")
-    if a.k_pos > 900 or a.k_rot > 60 or a.k_pos <= 0 or a.k_rot <= 0:
-        raise SystemExit("--k-pos must be in (0, 900] and --k-rot in (0, 60] (the controller's own clamps)")
+    if not 0 < a.joint_speed_fraction <= 0.5:
+        raise SystemExit("--joint-speed-fraction must be in (0, 0.5] (the guard stops at 0.70)")
+    if not a.speeds or min(a.speeds) <= 0 or max(a.speeds) > 0.6:
+        raise SystemExit("--speeds: every value must be in (0, 0.6] rad/s")
+    if any(j not in range(1, 8) for j in a.joints):
+        raise SystemExit("--joints: values 1 to 7")
+    if not 0.1 <= a.travel <= 0.8:
+        raise SystemExit("--travel must be in [0.1, 0.8] rad")
+    if not 0.05 <= a.ramp_accel <= 3.0:
+        raise SystemExit("--ramp-accel must be in [0.05, 3] rad/s^2")
+    if a.cycles < 1:
+        raise SystemExit("--cycles must be >= 1")
+    if not 0 < a.max_torque <= 4.5:
+        raise SystemExit("--max-torque must be in (0, 4.5] N m")
+    if not 10 <= a.rate <= 200:
+        raise SystemExit("--rate must be in [10, 200] Hz")
+    if a.stiffness is not None and not 0 < a.stiffness <= 20:
+        raise SystemExit("--stiffness must be in (0, 20]")
+    if a.damping is not None and not 0 < a.damping <= 2:
+        raise SystemExit("--damping must be in (0, 2]")
+    if a.delta_scale is None:
+        a.delta_scale = TWIN_SCALE.get(a.mode, 1.0)
+    if not 0 < a.delta_scale <= 1.0:
+        raise SystemExit("--delta-scale must be in (0, 1]")
+    if a.duration is None:
+        a.duration = 120.0 if a.mode == "M4" else 600.0 if a.mode in UNLOCKED else 900.0
+    if a.duration <= 0:
+        raise SystemExit("--duration must be > 0")
+    if a.hold_s <= 0 or a.settle_s < 0:
+        raise SystemExit("--hold-s must be > 0 and --settle-s >= 0")
     if a.payload_kg is not None:
         C.HEAT_GUARD["payload_kg"] = a.payload_kg
-    if a.guard_lead_mm is not None:
-        if not 10 <= a.guard_lead_mm <= 100:
-            raise SystemExit("--guard-lead-mm must be in [10, 100] (the controller clips the error at 100 mm)")
-        C.HEAT_GUARD["max_lead"] = a.guard_lead_mm / 1000.0
+    if a.guard_lead_rad is not None:
+        if not 0.02 <= a.guard_lead_rad <= 0.25:
+            raise SystemExit("--guard-lead-rad must be in [0.02, 0.25] (the safety gate clips a joint target at 0.25 rad from the joint)")
+        global JOINT_LEAD_MAX
+        JOINT_LEAD_MAX = a.guard_lead_rad
     if a.guard_speed_fraction is not None:
         if not 0 < a.guard_speed_fraction <= 1:
             raise SystemExit("--guard-speed-fraction must be in (0, 1]")
         C.HEAT_GUARD["speed_fraction"] = a.guard_speed_fraction
 
+
+def main():
+    a = build_parser().parse_args()
+    check_args(a)
     g = C.HEAT_GUARD
-    w = C.WORKSPACE
-    print(f"[heat] LIMITS ('{a.profile}' profile): the hand stays inside the workspace: radius {w['r_min']}..{w['r_max']} m, azimuth {w['az_min_deg']}..{w['az_max_deg']} deg, z {w['z_min']}..{w['z_max']} m. "
-          f"Speed asked {C.LIM['lin_speed']} m/s (never above {C.LIM['max_lin_speed']}), acceleration {a.accel} m/s^2 (never above {C.LIM['max_accel']}), wrist turn {C.LIM['ang_speed']} rad/s.")
     print(f"[heat] SAFETY STOP: the script stops and holds the arm where it is if a joint turns faster than {g['speed_fraction'] * 100:.0f} % of its limit "
           f"({', '.join(f'j{k + 1} {v:.2f}' for k, v in enumerate(g['speed_fraction'] * g['joint_speed_limit']))} rad/s), if a joint gets within {g['range_margin']} rad of its end, "
-          f"or if the hand lags more than {g['max_lead'] * 1000:.0f} mm behind where it is told to go{'  (SWITCHED OFF: --no-guard)' if a.no_guard else ''}.")
+          f"or if a joint lags more than {JOINT_LEAD_MAX} rad behind its target{'  (SWITCHED OFF: --no-guard)' if a.no_guard else ''}.")
     print(f"[heat] payload: {str(g['payload_kg']) + ' kg' if g['payload_kg'] is not None else 'not given (--payload-kg only writes it down)'}; the real weight must be set in Desk, the script cannot")
     describe(a)
     problems = table_of_legs(a)
@@ -856,55 +868,54 @@ def main():
         print("\ndry run done: nothing was sent to a robot." + ("  PROBLEMS FOUND (see !!)" if problems else "  No problems found."))
         sys.exit(1 if problems else 0)
     if problems:
-        raise SystemExit("refusing to run: fix the !! lines above (lab_config.py LIMITS / HEAT_GUARD, or the arguments)")
-    if a.log and not a.dry_run:
-        print("[heat] WARNING: --log keeps every 100 Hz row in memory until the end; for a long run use ./fr3 rec NAME SECONDS --period 1 --mean")
+        raise SystemExit("refusing to run: fix the !! lines above (lab_config.py HEAT_GUARD, or the arguments)")
+    if a.log:
+        print("[heat] WARNING: --log keeps every 100 Hz row in memory until the end; record with ./fr3 rec NAME SECONDS instead")
+    print("[heat] start ./fr3 rec NAME SECONDS (plain 1 kHz) BEFORE this script, so the events file lines up with it (ROS clock)." if a.mode in ("M1", "M2", "M3", "M4")
+          else "[heat] for the heat run record ./fr3 rec NAME SECONDS --period 1 --mean in another terminal.")
 
-    rng = random.Random(a.seed)
     guard = Guard(enabled=not a.no_guard)
-    stopped, run = None, None
-    with L.session(a, "19_heat_cycle.py") as (r, lg):
-        ev = Events(r, a.name, dict(protocol=a.protocol, pattern=a.pattern, pit_stop=a.pit_stop, pause_s=a.pause_s, time_scale=a.time_scale,
-                                    payload_kg=g["payload_kg"], k_pos=a.k_pos, k_rot=a.k_rot, mode=C.MODE, argv=" ".join(sys.argv[1:])), enabled=a.events)
-        if a.events:
+    stopped, run, old_gains = None, None, None
+    with L.session(a, "19_heat_cycle.py", controller=None) as (r, lg):
+        ev = Events(r, a.name, dict(mode=a.mode, speeds=a.speeds if a.mode in ("M2", "M3") else "", time_scale=a.time_scale, pit_stop=a.pit_stop,
+                                    payload_kg=g["payload_kg"], run_mode=C.MODE, argv=" ".join(sys.argv[1:])), enabled=not a.no_events)
+        if ev.f is not None:
             print(f"[heat] events file: {ev.path}")
         try:
             if not a.no_home:
                 home_first(r, ev, a.home_speed)
-            if not a.keep_gains:
-                old = L.controller_params(r)
-                print(f"[heat] gains before: k_pos {old.get('task.k_pos_x')}, k_rot {old.get('task.k_rot_x')}")
-                set_gains(a.k_pos, a.k_rot)
             run = Run(r, a, guard, ev)
-            ev.add("start", "run_start", f"TCP {np.round(run.cur.position, 3).tolist()}")
+            run.to_joint_mode()
+            ev.add("start", "run_start", f"mode {a.mode} q {np.round(run.qcur, 3).tolist()}")
+            if a.mode in ("M2", "M3"):
+                ks, ds = gains_for(a)
+                old_gains = read_joint_gains(r)
+                print(f"[heat] gains before: nullspace.stiffness {old_gains[0]:g}, damping {old_gains[1]:g}, weights {old_gains[2].tolist()}")
+                if not L.FAKE:
+                    set_joint_gains(r, ks, ds)
+                st = ks if ks is not None else old_gains[0]
+                dm = ds if ds is not None else old_gains[1]
+                run.k_j, run.d_j = st * old_gains[2], dm * old_gains[2]
+                ev.add("start", "gains", f"stiffness {st:g} damping {dm:g} K_j {np.round(run.k_j, 1).tolist()} D_j {np.round(run.d_j, 1).tolist()}")
             print("\nstart conditions: workspace clear, user stop in hand. Ctrl+C holds the arm.\n", flush=True)
-            n_ir = 1
-            if a.protocol:
-                for ph, kind, p in protocol_plan(a.protocol, a.time_scale):
-                    if kind == "hold":
-                        hold_phase(run, ph, p["wp"], p["duration"], p["cues"], n_ir)
-                        n_ir += len(p["cues"])
-                    else:
-                        n_ir = loop_phase(run, ph, p["wps"], p["v"], p["w"], p["duration"], p["first"], p["rnd"], n_ir)
-                run.phase = "end"
-                run.go(MEASURE, label="final move to POSE_MEASURE")
-                ev.add("end", "protocol_end", "")
-                print("\nPROTOCOL FINISHED. The arm holds at POSE_MEASURE. Now: take the last IR reading, stop the controller (Ctrl+C the stack) and LOCK the brakes in Desk "
-                      "for the cool-down readings (the script cannot lock brakes).", flush=True)
+            if a.mode == "M1":
+                hold_mode(run)
+            elif a.mode in ("M2", "M3"):
+                sweep_mode(run, a.mode)
+            elif a.mode in UNLOCKED:
+                unlocked_mode(run)
+                print("\nSITTING DONE. The arm holds where it is. Take the last IR reading, then stop the controller (Ctrl+C the stack) and LOCK the brakes in Desk "
+                      "for the cool-down readings (scripts/log_ir_locked.py logs them).", flush=True)
+            elif a.mode == "M4":
+                joint_loop_phase(run, "M4", scaled_loop(1.0), a.joint_speed_fraction, a.duration * a.time_scale, float("inf"), 0.0, 1)
             else:
-                names = MIX if a.pattern == "mix" else MIX_WIDE if a.pattern == "mix_wide" else [a.pattern]
-                k = 0
-                while not a.segments or k < a.segments:
-                    key = names[k % len(names)]
-                    target = rng.uniform(a.seg_min, a.seg_max) * a.time_scale
-                    if key == "twin_A":
-                        loop_segment(run, LOOP4, target, a.lin_speed, a.ang_speed, n_ir)
-                    else:
-                        shape_segment(run, key, target, a.lin_speed, n_ir)
-                    k += 1
-                    run.pitstop(n_ir, f"segment {k} ({key}) done")
-                    n_ir += 1
-                ev.add("end", "pattern_end", f"{k} segments")
+                joint_loop_phase(run, a.mode, scaled_loop(a.delta_scale), a.joint_speed_fraction, a.duration * a.time_scale,
+                                 a.pit_first * a.time_scale, a.pit_every * a.time_scale, 1)
+                run.phase = "end"
+                run.go_q(MEASURE_Q, run.jfrac, label="final move to POSE_MEASURE (joint move)")
+                print("\nRUN FINISHED. The arm holds at POSE_MEASURE. Now: take the last IR reading, stop the controller (Ctrl+C the stack) and LOCK the brakes in Desk "
+                      "for the cool-down readings (scripts/log_ir_locked.py logs them; the script cannot lock brakes).", flush=True)
+            ev.add("end", "mode_end", a.mode)
         except StopRequested as exc:
             stopped = f"stopped at a pit-stop ({exc}); the arm keeps holding"
             print(f"\n[heat] {stopped}")
@@ -913,6 +924,11 @@ def main():
             print(f"\n[heat] GUARD TRIPPED: {exc}\n[heat] holding where the arm is.")
             raise
         finally:
+            if old_gains is not None and not L.FAKE:
+                try:
+                    set_joint_gains(r, old_gains[0], old_gains[1])
+                except SystemExit as exc:
+                    print(f"[heat] !! could not restore the joint gains ({exc}): set nullspace.stiffness {old_gains[0]:g} and nullspace.damping {old_gains[1]:g} by hand")
             print(f"\n[heat] {guard.summary()}")
             ev.add("end", "summary", guard.summary())
             if ev.temps_path is not None:

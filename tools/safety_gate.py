@@ -11,7 +11,9 @@ spring force stays <= k x lead). Joint targets: sanity -> joint range minus a ma
 States: PASS (nothing changed) / LIMITING (a clamp or limit is active) / HOLD (no fresh measured pose or no input: nothing new forwarded)
 / TRIPPED (output frozen at the last safe target, joint targets not forwarded, stiffness set to GATE["safe_stiffness"]; only
 `./fr3 gate reset` clears it). A TRIP comes from: a joint faster than joint_speed_fraction of its limit (the controller is going
-unstable: vr_1 on 11-19), the measured TCP outside the workspace by trip_margin, a stiffness above its ceiling (STIFFNESS_CEILING; the "vr"
+unstable: vr_1 on 11-19), the measured TCP outside the workspace by trip_margin, the external force estimate above force_trip on any axis
+or a joint's external torque above ext_torque_trip (3 samples; below the real arm's 20 N collision reflex, so the gate stops first; on
+such a trip the output target is moved to the MEASURED pose and joints, so the arm stops pushing), a stiffness above its ceiling (STIFFNESS_CEILING; the "vr"
 row while a VR node publishes), or a second publisher on a target topic.
 
 Phase 2 (2026-11-27):
@@ -54,7 +56,7 @@ for d in ("/ws_override/config", "/opt/asu_fr3/config", os.path.join(os.path.dir
 import lab_config as C  # noqa: E402
 
 import rclpy  # noqa: E402
-from geometry_msgs.msg import PoseStamped  # noqa: E402
+from geometry_msgs.msg import PoseStamped, WrenchStamped  # noqa: E402
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue  # noqa: E402
 from action_msgs.srv import CancelGoal  # noqa: E402
 from action_msgs.msg import GoalStatus, GoalStatusArray  # noqa: E402
@@ -76,7 +78,8 @@ from geometry_msgs.msg import Point  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
 G = dict(C.GATE)      # live copy: TIGHTER values may be set with ros2 param set /safety_gate <name> <value> (never looser than lab_config)
-TUNABLE = ("max_lead_pos", "max_lead_rot", "max_lin_speed", "max_ang_speed", "max_lin_decel", "max_joint_lead", "joint_speed_fraction")
+TUNABLE = ("max_lead_pos", "max_lead_rot", "max_lin_speed", "max_ang_speed", "max_lin_decel", "max_joint_lead", "joint_speed_fraction",
+           "force_trip", "ext_torque_trip")      # ROS parameters of the gate: can be LOWERED at run time, never raised above lab_config
 CTRL = "/" + C.CARTESIAN_CONTROLLER
 K_NAMES = [f"task.k_pos_{a}" for a in "xyz"] + [f"task.k_rot_{a}" for a in "xyz"]
 JN = C.JOINT_NAMES
@@ -151,6 +154,14 @@ class Gate(Node):
         self.create_subscription(JointState, "target_joint", self.on_target_joint, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "current_pose", self.on_pose, qos_profile_sensor_data)
         self.create_subscription(JointState, C.JOINT_STATE_TOPIC, self.on_joints, qos_profile_sensor_data)
+        # external load estimate (Franka's, or the sim plugin's emulation of it): the force trip
+        self.ext_bad = {"force": 0, "torque": 0}     # consecutive samples over the limit, per signal (they arrive interleaved)
+        self.ext_peak = 0.0
+        self.ext_f, self.ext_t, self.ext_tf, self.ext_tt = None, None, None, None   # filtered force / torques and their last time
+        self.create_subscription(WrenchStamped, "/franka_robot_state_broadcaster/external_wrench_in_stiffness_frame", self.on_ext_wrench,
+                                 qos_profile_sensor_data)
+        self.create_subscription(JointState, "/franka_robot_state_broadcaster/external_joint_torques", self.on_ext_torques,
+                                 qos_profile_sensor_data)
         self.create_subscription(JointTrajectoryControllerState, f"/{JTC}/controller_state", self.on_jtc, qos_profile_sensor_data)
         self.jtc_bad = ""           # what is wrong with the trajectory controller's current reference ("" = nothing)
         self.fk = None              # (pinocchio model, data, TCP frame id, q index per arm joint) once /robot_description arrived
@@ -210,11 +221,18 @@ class Gate(Node):
         else:
             self.reason = reason
 
-    def trip(self, reason):
+    def trip(self, reason, unload=False):
         if self.state == "TRIPPED":
             return
         self.count["trips"] += 1
         self.set_state("TRIPPED", reason)
+        if unload and self.meas is not None:
+            # a force trip: freeze the output at the MEASURED pose and joints, not at the last target (a target inside the table would keep
+            # the arm pressing, up to safe_stiffness x max_lead_pos = 15 N)
+            self.out = (self.meas[0].copy(), self.meas[1])
+            self.publish_pose(*self.out)
+            if self.q is not None:
+                self.publish_joint(self.q)
         self.set_stiffness(*G["safe_stiffness"])
         if self.active is not None and JTC in self.active:
             self.cancel_trajectories()
@@ -262,6 +280,44 @@ class Gate(Node):
         elif self.meas_outside:
             self.trip(f"measured TCP {np.round(self.meas[0], 3).tolist()} is {d * 1000:.0f} mm outside the workspace "
                       f"({C.workspace_violation(self.meas[0])})")
+
+    def _ext_check(self, kind, over, what):
+        if self.state == "TRIPPED":
+            return
+        self.ext_bad[kind] = self.ext_bad[kind] + 1 if over else 0
+        if self.ext_bad[kind] >= 3:
+            self.ext_bad[kind] = 0
+            self.trip(f"external load: {what} (the real arm's own reflex stops at about 20 N)", unload=True)
+
+    @staticmethod
+    def _lowpass(prev, t_prev, x):
+        now = time.monotonic()
+        if prev is None or t_prev is None:
+            return x, now
+        a = min(1.0, (now - t_prev) / (G["ext_filter_s"] + 1e-9))
+        return prev + a * (x - prev), now
+
+    def on_ext_wrench(self, m):
+        f = np.array([m.wrench.force.x, m.wrench.force.y, m.wrench.force.z])
+        if not np.all(np.isfinite(f)):
+            return
+        self.ext_f, self.ext_tf = self._lowpass(self.ext_f, self.ext_tf, f)
+        f = self.ext_f
+        a = float(np.abs(f).max())
+        self.ext_peak = max(self.ext_peak, a)
+        self._ext_check("force", a > G["force_trip"], f"force {np.round(f, 1).tolist()} N ({G['ext_filter_s'] * 1000:.0f} ms filter), limit {G['force_trip']:g} N per axis")
+
+    def on_ext_torques(self, m):
+        idx = {n: i for i, n in enumerate(m.name)}
+        if not all(n in idx for n in JN) or len(m.effort) < len(m.name):
+            return
+        t = np.array([m.effort[idx[n]] for n in JN])
+        if not np.all(np.isfinite(t)):
+            return
+        self.ext_t, self.ext_tt = self._lowpass(self.ext_t, self.ext_tt, t)
+        t = self.ext_t
+        j = int(np.argmax(np.abs(t)))
+        self._ext_check("torque", abs(t[j]) > G["ext_torque_trip"], f"joint {j + 1} external torque {t[j]:+.1f} N m, limit {G['ext_torque_trip']:g}")
 
     def on_joints(self, m):
         idx = {n: i for i, n in enumerate(m.name)}
