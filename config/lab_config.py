@@ -55,8 +55,11 @@ READY_Q = np.array([0.0, -np.pi / 4, 0.0, -3 * np.pi / 4, 0.0, np.pi / 2, np.pi 
 # Hand pointing straight down.  Quaternion in scipy order (x, y, z, w).
 DOWN = Rotation.from_quat([1.0, 0.0, 0.0, 0.0])
 
-# Default Cartesian start point for the tests (base frame, metres).
-READY_POS = np.array([0.40, 0.00, 0.45])
+# Default Cartesian start point for the tests and the VR home button (base frame, metres): the TCP at READY_Q (script 08's home), hand
+# pointing DOWN (the TCP orientation at READY_Q is DOWN exactly, yaw 0; FK of the v8f model: 0.30689 0 0.48688). Until 2026-12-03 it
+# was 0.40 0.00 0.45, 9 cm away from where 08 leaves the arm. The VR reset gets there by the Cartesian controller, so the joint posture
+# is not guaranteed to be READY_Q.
+READY_POS = np.array([0.307, 0.00, 0.487])
 
 # ----------------------------------------------------------------------------
 # Safety limits, per mode.  The scripts REFUSE to command anything outside the

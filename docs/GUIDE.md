@@ -727,7 +727,7 @@ Only script 19 uses the `heat` profile (`lab_config.use_profile("heat")`). **Joi
 
 | Constant | Value |
 |---|---|
-| test position `READY_POS` | 0.40, 0.00, 0.45 m, hand pointing down |
+| test position `READY_POS` | 0.307, 0.00, 0.487 m, hand pointing down: the TCP at `READY_Q`, where script 08 leaves the arm (before 2026-12-03 it was 0.40, 0.00, 0.45); the VR home button goes here too |
 | home pose `READY_Q` | 0, -45°, 0, -135°, 0, 90°, 45° |
 | frames and topics | base frame `base`, tool frame `fr3_hand_tcp`, joint states `franka/joint_states`, joint names `fr3_joint1` to `fr3_joint7` |
 | `PUBLISH_HZ` (how fast scripts stream targets) | 50 Hz |
