@@ -3,6 +3,7 @@
 
   <xacro:include filename="$(find franka_description)/robots/common/franka_robot.xacro"/>
   <xacro:include filename="fr3.ros2_control.urdf.xacro"/>
+  <xacro:include filename="fr3_custom_hand.xacro"/>
 
   <xacro:macro name="fr3"
          params="arm_id
@@ -18,6 +19,8 @@
              no_prefix:=false
              "
     >
+  <!-- FR3_CUSTOM_HAND=1 (./fr3 sets it for v9f scenes): the custom fin-ray gripper (fr3_custom_hand.xacro) instead of the stock hand -->
+  <xacro:property name="custom_hand" value="$(optenv FR3_CUSTOM_HAND 0)" />
   <xacro:property name="arm_prefix_modified" value="${'' if arm_prefix == '' else arm_prefix + '_'}" />
   <xacro:franka_robot arm_id="${arm_id}"
                       joint_limits="${xacro.load_yaml('$(find franka_description)/robots/fr3/joint_limits.yaml')}"
@@ -25,7 +28,7 @@
                       kinematics="${xacro.load_yaml('$(find franka_description)/robots/fr3/kinematics.yaml')}"
                       dynamics="${xacro.load_yaml('$(find franka_description)/robots/fr3/dynamics.yaml')}"
                       gazebo="${gazebo}"
-                      hand="${hand}"
+                      hand="${False if str(custom_hand) == '1' else hand}"
                       ee_id="${ee_id}"
                       with_sc="${with_sc}"
                       ros2_control="false"
@@ -35,10 +38,13 @@
                       gazebo_effort="${gazebo_effort}"
                       no_prefix="${no_prefix}"
                       arm_prefix="${arm_prefix}"
-                      tcp_xyz="0 0 0.1034"
+                      tcp_xyz="$(optenv FR3_TCP_XYZ 0 0 0.1034)"
                       rpy_ee="0 0 -0.785398163397448"
                       connected_to="${arm_prefix_modified}base">
   </xacro:franka_robot>
+  <xacro:if value="${str(custom_hand) == '1'}">
+    <xacro:fr3_custom_hand connected_to="${arm_prefix}${arm_id}_link8" arm_id="${arm_prefix}${arm_id}" tcp_xyz="$(optenv FR3_TCP_XYZ -0.00135 0 0.12012)"/>
+  </xacro:if>
 
   <!-- We use our own ros2 control definition -->
   <xacro:franka_arm_ros2_control arm_id="fr3"

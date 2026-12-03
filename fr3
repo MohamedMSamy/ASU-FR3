@@ -43,8 +43,12 @@ cyclone_for() { case "$1" in isaac) echo cyclone_isaac.xml;; *) echo cyclone_con
 # makes the arm rise). Same table: asu_fr3_bringup/description.py.
 controllers_for() { case "$1" in real) echo controllers_real.yaml;; mujoco) echo controllers.yaml;; *) echo controllers_gravity.yaml;; esac; }
 # MuJoCo scene: sim = v8f (the most realistic arm, joint numbers fitted to the real runs, with fingers and the gripper; v8 = the same arm without fingers), isaac stand-in = v1 with gravity.
+# TCP in the hand frame for the URDF (the controllers and the gate use fr3_hand_tcp): the stock hand 0 0 0.1034; v9f (custom fin-ray gripper) -0.00135 0 0.12012.
+# FR3_TCP_XYZ="x y z" overrides (needed for the real arm with the custom gripper: FR3_TCP_XYZ="-0.00135 0 0.12012" ./fr3 up real).
+tcp_for() { case "$1" in *v9f*) echo "-0.00135 0 0.12012";; *) echo "0 0 0.1034";; esac; }
+custom_hand_for() { case "$1" in *v9f*) echo 1;; *) echo 0;; esac; }   # 1: the URDF gets the custom fin-ray gripper (models/fr3_custom_hand.xacro), as the v9f physics model has
 scene_for() { case "$1" in mujoco) echo scene_fric_gravcomp_v8f.xml;; *) echo scene_fric_gravity_v1.xml;; esac; }
-dc() { local mode="$1"; shift; MODE="$mode" ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-$(domain_for "$mode")}" CYCLONE_CONFIG="${CYCLONE_CONFIG:-$(cyclone_for "$mode")}" CONTROLLERS_FILE="${CONTROLLERS_FILE:-$(controllers_for "$mode")}" FR3_SCENE="${FR3_SCENE:-$(scene_for "$mode")}" \
+dc() { local mode="$1"; shift; MODE="$mode" ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-$(domain_for "$mode")}" CYCLONE_CONFIG="${CYCLONE_CONFIG:-$(cyclone_for "$mode")}" CONTROLLERS_FILE="${CONTROLLERS_FILE:-$(controllers_for "$mode")}" FR3_SCENE="${FR3_SCENE:-$(scene_for "$mode")}" FR3_TCP_XYZ="${FR3_TCP_XYZ:-$(tcp_for "${FR3_SCENE:-$(scene_for "$mode")}")}" FR3_CUSTOM_HAND="${FR3_CUSTOM_HAND:-$(custom_hand_for "${FR3_SCENE:-$(scene_for "$mode")}")}" \
          docker compose -p "${FR3_PROJECT:-asu-fr3}-$mode" "$@"; }
 tty_flag() { [ -t 0 ] || echo "-T"; }
 # for ros2/exec: a terminal only when both input and output are one (so `./fr3 ros2 topic echo X | head` stays clean)
@@ -182,6 +186,11 @@ case "$cmd" in
   urdf)
     # one-off container (own project name, no stack needed); your ./models override the baked ones
     docker compose -p asu-fr3-tools run --rm --no-deps -T stack python3 -m asu_fr3_bringup.export_urdf "$@"
+    # the custom gripper's meshes (FR3_CUSTOM_HAND=1) are file:// paths inside the container: make them relative and copy them next to the URDF (default output only)
+    if [ -f data/urdf/fr3.urdf ] && grep -q "file:///tmp/asu_fr3_effective/models/assets/" data/urdf/fr3.urdf; then
+      mkdir -p data/urdf/assets && cp models/assets/custom_*.stl data/urdf/assets/ && sed -i "s#file:///tmp/asu_fr3_effective/models/assets/#assets/#g" data/urdf/fr3.urdf
+      echo "[fr3] custom gripper meshes copied to data/urdf/assets (paths relative)"
+    fi
     ;;
   ctl)
     mode=mujoco
