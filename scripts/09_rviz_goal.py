@@ -101,6 +101,13 @@ def build_marker(pos, tool_rot, tilt_rings):
     control("move_y", InteractiveMarkerControl.MOVE_AXIS, 1, 0, 0, 1)
     control("move_z", InteractiveMarkerControl.MOVE_AXIS, 1, 0, 1, 0)
     control("move_xy", InteractiveMarkerControl.MOVE_PLANE, 1, 0, 1, 0)
+    # RViz draws no handle for a plane control without a shape: add a flat translucent square (thin along the control's own x axis,
+    # which this control points straight up, so the square lies in the horizontal plane) to see and grab it
+    sq = Marker()
+    sq.type = Marker.CUBE
+    sq.scale.x, sq.scale.y, sq.scale.z = 0.002, 0.07, 0.07
+    sq.color.r, sq.color.g, sq.color.b, sq.color.a = 1.0, 0.75, 0.1, 0.45
+    im.controls[-1].markers.append(sq)
     control("rotate_z", InteractiveMarkerControl.ROTATE_AXIS, 1, 0, 1, 0)   # yaw, about the vertical axis
     if tilt_rings:
         control("tilt_x", InteractiveMarkerControl.ROTATE_AXIS, 1, 1, 0, 0)

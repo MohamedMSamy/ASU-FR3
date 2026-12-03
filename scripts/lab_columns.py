@@ -84,7 +84,11 @@ class PoseTap:
     "vr" (vr_*: the raw headset hand pose and the two buttons), "safe" (safe_pos_*, safe_quat_* from /target_pose_safe), "gate"
     (gate_state, gate_trips, gate_clips, gate_lead_mm from /safety_gate/status), "franka" (theta1..7, the motor-side encoder positions [rad], and
     tau_J_d1..7, the desired link-side torques without gravity [N m], from /franka_robot_state_broadcaster/robot_state; NOT in the default groups:
-    only `rec` asks for it; sample-and-hold, so rows repeat the last value between messages). Values not received yet are NaN. snapshot() returns the same tuple
+    only `rec` asks for it; sample-and-hold, so rows repeat the last value between messages), "wrench" (the external wrench estimate, Franka's
+    observer on the real arm, MuJoCo's contacts in the sim: extK_fx_N .. extK_mz_Nm in the stiffness frame (the TCP) and extO_* in the base frame,
+    from /franka_robot_state_broadcaster/external_wrench_in_{stiffness,base}_frame, and extT1..7, the external joint torques [N m] from
+    .../external_joint_torques, joints matched by name; NOT in the default groups: only `rec` asks for it).
+    Values not received yet are NaN. snapshot() returns the same tuple
     object until a new message arrives, so a long recording shares it between rows (small memory).
     """
     NAN = float("nan")
@@ -132,8 +136,32 @@ class PoseTap:
                 node.create_subscription(FrankaRobotState, "/franka_robot_state_broadcaster/robot_state", self._on_franka, best)
             except Exception:  # noqa: BLE001  (no franka_msgs in this environment: the theta / tau_J_d columns stay NaN)
                 pass
+        if "wrench" in names:
+            from geometry_msgs.msg import WrenchStamped
+            for tag, frame in (("K", "stiffness"), ("O", "base")):
+                cols = [f"ext{tag}_{k}" for k in ("fx_N", "fy_N", "fz_N", "mx_Nm", "my_Nm", "mz_Nm")]
+                self._order.extend(cols)
+                node.create_subscription(WrenchStamped, f"/franka_robot_state_broadcaster/external_wrench_in_{frame}_frame",
+                                         lambda m, cols=cols: self._on_wrench(cols, m), qos_profile_sensor_data)
+            from sensor_msgs.msg import JointState
+            self._ext_t_cols = [f"extT{j}" for j in range(1, 8)]
+            self._order.extend(self._ext_t_cols)
+            node.create_subscription(JointState, "/franka_robot_state_broadcaster/external_joint_torques", self._on_ext_torques,
+                                     qos_profile_sensor_data)
         self.columns = list(self._order)
         self._vals = {c: self.NAN for c in self._order}
+
+    def _on_ext_torques(self, m):
+        idx = {n: i for i, n in enumerate(m.name)}
+        names = [f"fr3_joint{j}" for j in range(1, 8)]
+        if len(m.effort) >= len(m.name) and all(n in idx for n in names):
+            self._vals.update(zip(self._ext_t_cols, (m.effort[idx[n]] for n in names)))
+            self._cache = None
+
+    def _on_wrench(self, cols, m):
+        f, t = m.wrench.force, m.wrench.torque
+        self._vals.update(zip(cols, (f.x, f.y, f.z, t.x, t.y, t.z)))
+        self._cache = None
 
     def _on_franka(self, m):
         theta, taud = list(m.measured_joint_motor_state.position), list(m.desired_joint_state.effort)

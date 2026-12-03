@@ -29,6 +29,10 @@ Column names in the CSV (N = joint number 1 to 7):
   tau_measN              REPORTED torque [N m] (real arm: Franka's measured joint torque, gravity included)
   thetaN, tau_J_dN       motor-side encoder position [rad] / Franka's desired link-side torque without gravity [N m] (sample-and-hold, see above)
   tau_cmdN               COMMANDED torque [N m]: what the controller sent to the hardware
+  extK_fx_N .. extK_mz_Nm, extO_fx_N .. extO_mz_Nm   the EXTERNAL wrench on the hand (what pushes on it, without gravity or friction), Franka's
+                         estimate on the real arm (the sim: MuJoCo's contact forces): K = stiffness frame (the TCP), O = base frame; force [N]
+                         then moment [N m]; sample-and-hold, NaN until the first message (added 2026-12-03)
+  extT1 .. extT7         the EXTERNAL torque of each joint [N m] (Franka's estimate; the sim: sum of J^T f over the contacts)
   cmd_limitedN           1 when that command was clipped to a limit
   cycles_<controller>    control cycles run, missed_<controller>  cycles missed (failed triggers)
   rec_*                  statistics of the recording itself (dropped messages)
@@ -96,7 +100,7 @@ if period < 0 or (use_mean and period <= 0):
 
 rclpy.init()
 node = rclpy.create_node("lab_rec_introspection")
-pose = PoseTap(node, names=("tcp", "target", "vr", "safe", "gate", "franka"))   # TCP, target, VR hand pose, the gate's output target and state, theta and tau_J_d of the robot state: sampled and held at every row
+pose = PoseTap(node, names=("tcp", "target", "vr", "safe", "gate", "franka", "wrench"))   # TCP, target, VR hand pose, the gate's output target and state, theta and tau_J_d of the robot state: sampled and held at every row
 names = {}                # names_version -> controller-manager column names
 pending = []              # rows that arrived before their names did
 st = dict(file=None, writer=None, ver=None, ncols=0, n=0, t_first=None, last=None, skipped=0, last_pv=None,
