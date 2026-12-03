@@ -125,7 +125,6 @@ def generate_launch_description():
     robot_ip = LaunchConfiguration(robot_ip_parameter_name)
     load_gripper = LaunchConfiguration(load_gripper_parameter_name)
     mode = LaunchConfiguration("mode")
-    # mujoco = simulated hardware plugin (crisp_mujoco_sim); real = franka_hardware.
     # mujoco = crisp_mujoco_sim, isaac = topic-based plugin (no real hardware either way), real = franka_hardware.
     use_fake_hardware = PythonExpression(["'true' if '", mode, "' in ('mujoco', 'isaac') else 'false'"])
     # isaac mode runs the controllers only: no Franka-specific nodes (gripper, hand adapter, external torques).
@@ -287,8 +286,8 @@ def generate_launch_description():
                     PythonExpression(["'", load_gripper, "' == 'true' and '", mode, "' == 'real'"])
                 ),
             ),
-            # mujoco mode: the same interface (name, actions, joint_states) on the simulated fingers; scenes without a hand get the
-            # old fake behaviour (constant width, actions fail)
+            # mujoco mode: the same interface (name, actions, joint_states) on the simulated fingers; scenes without a hand get a
+            # fake (constant width, actions fail)
             Node(
                 package="asu_fr3_bringup",
                 executable="mujoco_gripper",

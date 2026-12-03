@@ -5,8 +5,7 @@
 # Mounts: your ./config, ./models, ./scripts, ./tools and ./bin folders appear inside at /ws_override and win, file by file, over
 # the defaults baked into the image (/opt/asu_fr3); ./data is the read-write folder for logs and your files. The folders may be empty or missing
 # (./fr3 creates them): the image then runs entirely from its baked defaults, so compose.yaml and ./fr3 alone are enough.
-# Privileged mode, /dev and the realtime ulimits are the settings the demo stack used; they are kept
-# until the real-arm tests are done (M7) and trimmed in M8.
+# Privileged mode, /dev and the realtime ulimits come from Franka's demo stack (realtime control of the real arm).
 services:
   stack:
     image: ${ASU_FR3_IMAGE:-asu-fr3:0.1.0-dev}

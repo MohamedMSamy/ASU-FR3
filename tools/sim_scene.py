@@ -36,11 +36,10 @@ ROBOT_OUT, SCENE_OUT = "fr3_play.xml", "scene_play.xml"
 SPACING = 0.10   # m between objects: the open hand spans about 10 cm across its fingers; at 6 cm it tipped the neighbour over
 
 # Contact of the table and the objects: stiff (time constant 0.002 s = 2 physics steps, the shortest MuJoCo allows stably). With
-# MuJoCo's default (0.02) a 50 g peg pressed by the arm sank 0.8 mm per newton into the table, tilted up to 50 deg, pried the fingers
-# open and went through the 2 cm table at 35 N (2026-11-28); with 0.002 it stays on the table top up to the grip's limit (2 pads x
-# friction 1 x 20 N = 40 N, where it slides in the hand, as it should).
+# MuJoCo's default (0.02) a peg pressed by the arm sinks into the table and tilts; with 0.002 it stays on the table top up to the
+# grip's limit (2 pads x friction 1 x 20 N = 40 N, where it slides in the hand).
 CONTACT = 'solref="0.002 1" solimp="0.95 0.99 0.001"'
-TABLE_HALF = 0.025   # m: a 5 cm slab under the table top (was 1 cm half: a hard push could tunnel through)
+TABLE_HALF = 0.025   # m: a 5 cm slab under the table top (thinner, a hard push can tunnel through)
 
 # name: (geom type, MuJoCo size (half sizes / radius, half height), height above the table of its centre, mass kg, inertia, rgba)
 OBJECTS = {

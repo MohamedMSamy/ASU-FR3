@@ -21,7 +21,7 @@ Column ORDER of the CSV (the order the digital twin team asked for):
   then everything else, unchanged: stamp, tau_cmdN, cmd_limitedN, cycles_/missed_*, rec_*, quat_x..w, tgt_quat_x..w, vr_* (if a headset sent data),
   safe_pos/quat_* (the target after the safety gate), gate_state/trips/clips/lead_mm (scripts/lab_columns.py),
   cartesian_impedance_controller.* (if enabled), and in --mean mode the summary columns.
-  (pos_x..z and tgt_pos_x..z of the old layout are the x,y,z and des_x,des_y,des_z columns now.) NaN until the first /current_pose or /target_pose arrives.
+  (x,y,z and des_x,des_y,des_z are pos_x..z and tgt_pos_x..z of the --log files.) NaN until the first /current_pose or /target_pose arrives.
 
 Column names in the CSV (N = joint number 1 to 7):
   t                      seconds since the first sample          stamp   absolute ROS time of the sample
@@ -31,7 +31,7 @@ Column names in the CSV (N = joint number 1 to 7):
   tau_cmdN               COMMANDED torque [N m]: what the controller sent to the hardware
   extK_fx_N .. extK_mz_Nm, extO_fx_N .. extO_mz_Nm   the EXTERNAL wrench on the hand (what pushes on it, without gravity or friction), Franka's
                          estimate on the real arm (the sim: MuJoCo's contact forces): K = stiffness frame (the TCP), O = base frame; force [N]
-                         then moment [N m]; sample-and-hold, NaN until the first message (added 2026-12-03)
+                         then moment [N m]; sample-and-hold, NaN until the first message
   extT1 .. extT7         the EXTERNAL torque of each joint [N m] (Franka's estimate; the sim: sum of J^T f over the contacts)
   cmd_limitedN           1 when that command was clipped to a limit
   cycles_<controller>    control cycles run, missed_<controller>  cycles missed (failed triggers)
@@ -42,7 +42,7 @@ The file is written WHILE recording (one row at a time, flushed every 2 s): a lo
 the rows written so far are in the file. Ctrl+C stops early and finishes the file (the vr_* columns are dropped at the end if no headset sent data).
 
 Slow recording (a long session where 1 kHz is far too much, e.g. an hour of temperature data):
-  --period S    write one row every S seconds (default 0 = every 1 kHz sample, as before). The row is the instantaneous sample.
+  --period S    write one row every S seconds (default 0 = every 1 kHz sample). The row is the instantaneous sample.
   --mean        with --period: each row summarises ALL samples of its window instead of one sample. t is the END of the window.
                 q, dq, tau_meas, tau_cmd, cmd_limited and the other value columns are window means; cycles_*, missed_*, rec_* and the
                 pose columns are the last value of the window. Extra columns, per joint N:

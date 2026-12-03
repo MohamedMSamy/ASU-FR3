@@ -28,7 +28,7 @@ void MuJoCoSimulator::controlCBImplTorque([[maybe_unused]] const mjModel * m, mj
   command_mutex.lock();
 
   // torque control, through the actuator that drives each ros2_control joint (found by name in buildMapping)
-  // with <numeric name="command_delay_steps" data="N"/> the torque applied is the command of N physics steps ago (N = 0: as before)
+  // with <numeric name="command_delay_steps" data="N"/> the torque applied is the command of N physics steps ago (N = 0: no delay)
   const size_t nd = cmd_hist.size();
   for (size_t i = 0; i < eff_cmd.size() && i < act_id.size(); ++i)
   {
@@ -241,7 +241,7 @@ void MuJoCoSimulator::startSimNode()
         const double * sz = m->geom_size + 3 * g;
         visualization_msgs::msg::Marker k;
         // stamp 0 = "the latest transform": stamped with now, the marker was always a few ms newer than the newest object pose on
-        // /tf, so RViz could not place it at that time and dropped it now and then (the peg flickered, 2026-11-28). frame_locked:
+        // /tf, so RViz could not place it at that time and dropped it now and then (the peg flickered). frame_locked:
         // RViz moves it with its frame every frame, not only when a new marker array arrives.
         k.header.stamp = builtin_interfaces::msg::Time();
         k.frame_locked = true;
@@ -397,7 +397,7 @@ void MuJoCoSimulator::updateRobotState()
   }
   rs.O_T_EE[12] = p[0]; rs.O_T_EE[13] = p[1]; rs.O_T_EE[14] = p[2]; rs.O_T_EE[15] = 1.0;
 
-  // ---- the other fields of franka::RobotState (2026-11-26). Groups: (1) the same quantity exists in the sim; (2) taken from the
+  // ---- the other fields of franka::RobotState. Groups: (1) the same quantity exists in the sim; (2) taken from the
   // model, matches the real arm if Desk's end-effector preset is the standard Franka Hand; (3) status while an external torque
   // controller runs; (4) GUESS for torque control (no position command exists): set to the measured value until a recorded real
   // robot_state message shows what libfranka reports there.
@@ -717,7 +717,6 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
   if (!m)
   {
     RCLCPP_ERROR_STREAM(logger, "Could not start the simulation: "  << error);
-    /*mju_error_s("Load model error: %s", error);*/
     state_mutex.unlock();
     return 1;
   }
@@ -768,8 +767,6 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
   rclcpp::Clock::SharedPtr clock = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
 
   RCLCPP_INFO(logger, "Starting simulation");
-  /*auto previous_time = clock->now();*/
-  /*auto dt = (double)m->opt.timestep;*/
 
   auto starting_time = clock->now();
 
@@ -777,7 +774,6 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
   while (true)
   {
     mj_step1(m, d);
-    /*mj_step(m, d);*/
 
     // Provide fresh data for ROS2-control
     state_mutex.lock();
@@ -809,7 +805,6 @@ int MuJoCoSimulator::simulateImpl(const std::string & model_xml)
     updateRobotState();
     state_mutex.unlock();
     copyObjectPoses();
-    /*previous_time = clock->now();*/
   }
 
   return 0;

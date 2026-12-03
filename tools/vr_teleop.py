@@ -9,7 +9,7 @@ rot_scale 0 keeps the orientation fixed. On release the target holds at its last
 Both scales can be changed live: ./fr3 scale --pos 0.5 --rot 0.3.
 Run with the sim/robot controller already up.
 
-Also in this node (vr_teleop_clamped.py adds ONLY the safety-box clamp on top of it):
+Also in this node (vr_teleop_clamped.py adds ONLY the workspace clamp on top of it):
   * Reset to home: press the right B button (button_upper; home_button:=lower for A) with the grip released. The target starts at the actual TCP,
     rises to home height, then moves to home_pos (READY_POS of lab_config.py) with the hand pointing DOWN, at home_speed (m/s) / home_ang_speed
     (rad/s). Pressing the button again, or the grip, cancels and holds.

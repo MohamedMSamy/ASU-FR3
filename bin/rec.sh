@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Record the controller's 1 kHz introspection stream (torques, errors, joint state, missed cycles) to a CSV.
-# Runs INSIDE the stack container; normally started with ./fr3 rec [mode] NAME SECONDS  (copy of crisp_lab/bin/rec.sh).
+# Runs INSIDE the stack container; normally started with ./fr3 rec [mode] NAME SECONDS.
 # Columns: t, stamp, qN, dqN, tau_measN (reported torque), tau_cmdN (commanded torque), cmd_limitedN, cycles_/missed_<controller> (see tools/rec_introspection.py).
 # enable_introspection: true in the cartesian block of the controllers file adds the cartesian_impedance_controller.* columns (not needed for the rest).
 #   ./fr3 rec mujoco hold_side 30        # -> data/logs/hold_side_sim_<time>_intro.csv

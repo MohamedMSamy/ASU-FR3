@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start the Quest 2 teleop INSIDE the running stack's container: ROS-TCP endpoint (headset link) + the vr_* tools.
-# Ctrl-C stops all of them.  Normally started with ./fr3 vr [mode] [options]  (copy of crisp_lab/bin/vr_up.sh).
+# Ctrl-C stops all of them.  Normally started with ./fr3 vr [mode] [options].
 #   ./fr3 vr                          # sim, pos 0.5, rot 0.2
 #   ./fr3 vr mujoco --pos 0.5 --rot 0.2
 #   POS=0.4 VR_IP=10.0.0.5 ./fr3 vr
@@ -10,9 +10,9 @@
 #          --rot S     rotation scale (default 0.2, or $ROT; 0 keeps orientation fixed)
 #          --ip IP     laptop IP the headset connects to (default: first of `hostname -I`, or $VR_IP)
 #          --port P    endpoint TCP port (default 10000)
-#          --unclamped use the plain handler (vr_teleop.py) that does NOT limit the target to the safety box. The default is the clamped one.
+#          --unclamped use the plain handler (vr_teleop.py) that does NOT limit the target to the workspace. The default is the clamped one.
 # Change the scales while running (second terminal):  ./fr3 scale --pos 0.5 --rot 0.3
-# The default handler is vr_teleop_clamped.py: every target is clamped to the safety box of config/lab_config.py (LIMITS for the mode).
+# The default handler is vr_teleop_clamped.py: every target is clamped to the WORKSPACE of config/lab_config.py.
 # VR_TELEOP=<file in tools/> ./fr3 vr   picks any other handler.
 set -eo pipefail
 MODE="${CRISP_LAB_MODE:-sim}"

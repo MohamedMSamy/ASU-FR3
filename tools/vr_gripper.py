@@ -9,7 +9,7 @@ because the adapter always grasps at 50 N with width 0; here width and force are
   grasp_force   N, kept low on purpose
   grasp_speed   m/s
   open_width    m, 0.08 is the fully open hand
-  dry_run       true = only log what would be sent (use it in the sim: the MuJoCo model has no hand)
+  dry_run       true = only log what would be sent
 
 Live: ros2 param set /vr_gripper grasp_width 0.012
 The node assumes the hand starts open; if it is closed at start, the first press does nothing visible.

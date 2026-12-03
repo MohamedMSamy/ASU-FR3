@@ -187,10 +187,8 @@ class CrispPyGripperAdapater(Node):
 
     def callback_command(self, msg: Float64MultiArray):
         """Callback to the gripper command."""
-        # NOTE: this only allows to open and close. The FrankaHand is not super responsive anyway, this is just a
-        # temporary node...
+        # Only open and close.
         gripper_command = msg.data[0]
-        # self.get_logger().info(f"Received a command to move the gripper: {msg}")
 
         if (
             gripper_command <= 0.5

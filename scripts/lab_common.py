@@ -250,11 +250,8 @@ MOTION_CONTROLLERS = ["cartesian_impedance_controller", "joint_impedance_control
 
 
 def list_controllers(r):
-    """[(name, state)] from the controller manager, or None if the answer is garbled.
-
-    In the old stack the client (pixi, humble) differed from the stack (jazzy) and the ListControllers reply changed
-    between the two, giving blank names ("string data is not null-terminated").  This image runs both on jazzy, but
-    the check is kept: it returns None if the answer is garbled instead of wrong data.
+    """[(name, state)] from the controller manager, or None if the answer is garbled (a client and stack on different ROS
+    distros decode the ListControllers reply into blank names).
     """
     try:
         lst = r.controller_switcher_client.get_controller_list()
@@ -305,16 +302,12 @@ def ensure_controller(r, name: str) -> None:
     """Make `name` the active motion controller (other motion controllers get deactivated).
 
     Targets are synced to the current state FIRST, so the controller never sees a stale
-    target at the instant it activates.  If the controller list can be read (same ROS
-    distro on both sides) crisp_py's normal switch is used.  If it is garbled (humble client
-    vs jazzy stack, see list_controllers) we send the switch request without looking at the
-    list: deactivate every other known motion controller, activate `name`, BEST_EFFORT.
+    target at the instant it activates.  The switch is sent without reading the controller list
+    (deactivate every other known motion controller, activate `name`), then verified with
+    `ros2 control list_controllers`.  CRISP_LAB_READ_LIST=1 uses crisp_py's normal switch instead.
     """
     hold(r)
     time.sleep(0.3)
-    # The old (humble) client could not decode this stack's ListControllers reply and printed rcutils errors, so:
-    # switch without reading the list, then verify with `ros2 control list_controllers`.
-    # Set CRISP_LAB_READ_LIST=1 to use crisp_py's normal switch when client and stack versions match (untested here).
     if os.environ.get("CRISP_LAB_READ_LIST", "0") == "1" and list_controllers(r) is not None:
         r.controller_switcher_client.switch_controller(name)
     else:
@@ -402,8 +395,8 @@ class Logger:
             + [f"q{i}" for i in range(1, 8)] + [f"dq{i}" for i in range(1, 8)]
             + [f"tau_meas{i}" for i in range(1, 8)]
             + [f"tgt_q{i}" for i in range(1, 8)])
-    # tgt_qN (2026-11-30): the joint target the script has set (crisp_py's target_joint, what it republishes at 50 Hz), NaN while none
-    # is set; on the main log's clock, so joint tests can be replayed offline with exact target timing (optimizer/README.md).
+    # tgt_qN: the joint target the script has set (crisp_py's target_joint, what it republishes at 50 Hz), NaN while none is set;
+    # on the main log's clock, so joint tests can be replayed offline with exact target timing.
     # Besides COLS the file gets every column `./fr3 rec` records (tau_cmdN, cmd_limitedN, cycles_/missed_<controller>, ...): same names, see lab_columns.py
 
     def __init__(self, r, name: str, script: str = "", extra_meta: dict | None = None):
@@ -562,7 +555,7 @@ def gate_state(r, wait: float = 2.0):
     from std_msgs.msg import String
     st = getattr(r, "_lab_gate", None)
     if st is None:            # subscribe ONCE and keep it: destroying a subscription while crisp_py's thread spins the node can kill
-        st = {"got": {}, "ev": threading.Event()}      # that thread (seen 2026-11-27: an exception in _spin_node)
+        st = {"got": {}, "ev": threading.Event()}      # that thread (an exception in _spin_node)
 
         def cb(m):
             try:
@@ -591,7 +584,7 @@ def close(r) -> None:
 
 def enforce_gate(r) -> None:
     """From now on every target this script sends first checks the gate's last status (10 Hz): if it TRIPPED, raise GateTripped, so a
-    run stops at once with an error instead of finishing 'successfully' with the arm still (found 2026-11-28: a trip on a killed
+    run stops at once with an error instead of finishing 'successfully' with the arm still (e.g. a trip caused by a killed
     script's lingering publisher). hold() bypasses the check."""
     st = getattr(r, "_lab_gate", None)
     if FAKE or st is None or getattr(r, "_lab_enforced", False):
@@ -617,7 +610,7 @@ def enforce_gate(r) -> None:
 
 def check_gate(r) -> None:
     """Refuse to run while the safety gate is TRIPPED: the controllers would get no new target and the script would 'succeed'
-    without the arm moving (found in the lab-day rehearsal, 2026-11-27). Warn if the gate is not running at all."""
+    without the arm moving. Warn if the gate is not running at all."""
     g = gate_state(r)
     if g is None:
         close(r)

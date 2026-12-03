@@ -20,8 +20,8 @@ What it shows (refreshed 5 times a second)
   * target_wrench: the extra force somebody publishes to the controller (usually zero)
   * per joint: position, velocity, MEASURED torque (the effort of /franka/joint_states; on the real arm the Franka torque sensor,
     which includes what the robot itself does for gravity), the COMMANDED torque tau_cmd (what the controller sent to the hardware: the command interface
-    of the introspection stream, same value as ./fr3 rec and --log write; the stream is on without any setting), and the external torque / wrench if the franka broadcasters run
-    (they are not configured in our stack, so those lines say "not available")
+    of the introspection stream, same value as ./fr3 rec and --log write; the stream is on without any setting), and the external torque / wrench
+    (franka_robot_state_broadcaster: Franka's estimate on the real arm, MuJoCo's contacts in the sim; not shown in isaac mode, which has none)
   * warnings: torque above 80 % of the nominal limit, velocity above 80 %, no or several target publishers, stale joint states
 
 Limits used for the bars (Franka FR3 datasheet values, for display only): torque 87 N m for joints 1 to 4 and 12 N m for
@@ -84,8 +84,10 @@ class Monitor(Node):
         self.create_subscription(String, "safety_gate/status", self.on_gate, 10)
         self.create_subscription(TwistStamped, "current_twist", lambda m: self.put("twist", m, "current_twist"), qos_profile_sensor_data)
         self.create_subscription(WrenchStamped, "target_wrench", lambda m: self.put("wrench_tgt", m, "target_wrench"), OPT)
-        self.create_subscription(WrenchStamped, "external_wrench", lambda m: self.put("wrench_ext", m, "external_wrench"), OPT)
-        self.create_subscription(JointState, "external_torques_joint_state", lambda m: self.put("tau_ext", m, "external_torques"), OPT)
+        self.create_subscription(WrenchStamped, "/franka_robot_state_broadcaster/external_wrench_in_stiffness_frame",
+                                 lambda m: self.put("wrench_ext", m, "external_wrench"), OPT)
+        self.create_subscription(JointState, "/franka_robot_state_broadcaster/external_joint_torques",
+                                 lambda m: self.put("tau_ext", m, "external_torques"), OPT)
         try:
             from pal_statistics_msgs.msg import StatisticsNames, StatisticsValues
             qn = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -266,13 +268,12 @@ def frame(mon):
         add("  target_wrench  none")
     if we is not None:
         w = we.wrench
-        add(f"  external wrench  F {w.force.x:+.2f} {w.force.y:+.2f} {w.force.z:+.2f} N   M {w.torque.x:+.3f} {w.torque.y:+.3f} {w.torque.z:+.3f} N m")
-    else:
-        add("  external wrench  not available")
+        add(f"  external wrench  F {w.force.x:+.2f} {w.force.y:+.2f} {w.force.z:+.2f} N   M {w.torque.x:+.3f} {w.torque.y:+.3f} {w.torque.z:+.3f} N m"
+            "   (stiffness frame)")
 
     add("")
     add("JOINTS", "head")
-    add(f"  {'joint':<5}{'q [deg]':>10}{'dq [rad/s]':>12}{'tau [N m]':>11}  {'torque / limit':<22}{'cmd tau':>10}{'ext tau':>10}", "head")
+    add(f"  {'joint':<5}{'q [deg]':>10}{'dq [rad/s]':>12}{'tau [N m]':>11}  {'torque / limit':<22}{'cmd tau':>10}" + (f"{'ext tau':>10}" if te is not None else ""), "head")
     if q is None or tau is None:
         add("  no joint states", "warn")
     else:
@@ -284,9 +285,12 @@ def frame(mon):
                 warn.append((f"{name}: torque {ratio * 100:.0f} % / velocity {vr * 100:.0f} % of nominal limit", lv))
             task = intro.get(f"command_interface.{JOINTS[i]}/effort")        # commanded torque (the stream's own name, see lab_columns.py)
             task = f"{task:+.2f}" if task is not None else "n/a"
-            ext = f"{te.effort[i]:+.2f}" if te is not None and len(te.effort) > i else "n/a"
+            ext = ""
+            if te is not None:
+                k = list(te.name).index(name) if name in te.name else i
+                ext = f"{te.effort[k]:>+10.2f}" if len(te.effort) > k else f"{'n/a':>10}"
             add(f"  {'j' + str(i + 1):<5}{np.degrees(q[i]):>+10.2f}{dq[i]:>+12.3f}{tau[i]:>+11.2f}  "
-                f"{bar(tau[i], TAU_MAX[i])} {ratio * 100:4.0f}%{task:>10}{ext:>10}", lv)
+                f"{bar(tau[i], TAU_MAX[i])} {ratio * 100:4.0f}%{task:>10}{ext}", lv)
     add("")
     add("WARNINGS", "head")
     if warn:

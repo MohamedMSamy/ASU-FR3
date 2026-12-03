@@ -70,8 +70,8 @@ class StopRequested(Exception):
 # ----------------------------------------------------------------------------
 # Joint set points
 # ----------------------------------------------------------------------------
-# the joint loop (twin_A until 2026-12-02): 4 joint set points [rad], every joint moves on every leg.
-# Checked along the straight joint-space legs (FK of the v8f model, archive/work/twin_joint_fk.py): TCP radius 0.30..0.63 m, azimuth
+# the joint loop: 4 joint set points [rad], every joint moves on every leg.
+# Checked along the straight joint-space legs (FK of the v8f model): TCP radius 0.30..0.63 m, azimuth
 # within +-40 deg, z 0.29..0.49 m, every joint at least 0.44 rad from its range; travel per round j1..j7 2.2 2.8 1.8 2.1 5.6 3.3 8.6 rad.
 JLOOP = [("J1", np.array([0.55, 0.10, -0.45, -2.10, 0.70, 2.20, 1.70])),
          ("J2", np.array([-0.15, -0.55, 0.40, -2.55, -0.70, 1.40, -0.30])),
@@ -81,14 +81,14 @@ JLOOP_CENTRE = np.mean([q for _, q in JLOOP], axis=0)
 TWIN_SCALE = {"twin_low": 0.25, "twin_med": 0.5, "twin_high": 1.0}          # delta q about the loop centre, as a fraction of the full loop
 MEASURE_Q = np.array([0.0, -0.3774, 0.0, -2.4884, 0.0, 2.1111, 0.7854])   # POSE_MEASURE (0.42, 0, 0.32 m), hand down (FK error < 0.1 mm)
 POSE_MEASURE_POS = (0.42, 0.00, 0.32)
-# M1: five holds from low reach to extended reach (FK of the v8f model, 2026-12-02: TCP radius 0.28 / 0.31 / 0.42 / 0.58 / 0.62 m, every joint at least 0.34 rad from its range)
+# M1: five holds from low reach to extended reach (FK of the v8f model: TCP radius 0.28 / 0.31 / 0.42 / 0.58 / 0.62 m, every joint at least 0.34 rad from its range)
 M1_POSES = [("low reach: tucked", np.array([0.0, -0.9, 0.0, -2.7, 0.0, 1.8, 0.7854])),
             ("ready", C.READY_Q.copy()),
             ("mid reach: POSE_MEASURE", MEASURE_Q.copy()),
             ("far, to the side", JLOOP[0][1].copy()),
             ("extended reach, low", np.array([0.0, 0.3, 0.0, -1.9, 0.0, 2.2, 0.7854]))]
 # unlocked-low / unlocked-high: the arm just sits there with the brakes open (the twin team's P1A / P1B, no motion). Low = the ready pose (TCP 0.31 0 0.49 m: gravity
-# torque j2 3.9, j4 22 N m); high = extended out (TCP 0.71 0 0.21 m, hand down, every joint at least 1.18 rad from its range: j2 48, j4 22 N m). FK + gravity torque of the v8f model, 2026-12-03.
+# torque j2 3.9, j4 22 N m); high = extended out (TCP 0.71 0 0.21 m, hand down, every joint at least 1.18 rad from its range: j2 48, j4 22 N m). FK + gravity torque of the v8f model.
 FAR_Q = np.array([0.0, 0.6, 0.0, -1.5, 0.0, 2.1, 0.7854])
 UNLOCKED = {"unlocked-low": ("low torque: the ready pose", C.READY_Q.copy()), "unlocked-high": ("high torque: extended out", FAR_Q)}
 M1_FRAC = 0.15            # the speed of the moves between holds (fraction of the joint limits)
@@ -714,7 +714,6 @@ def check_reach(a):
     return problems
 
 
-# ----------------------------------------------------------------------------
 def home_first(r, ev, speed):
     """Go to the READY joint configuration (like 08_home.py: joint trajectory, slow), then the joint impedance controller takes over."""
     q = np.asarray(r.joint_values, dtype=float)
@@ -739,7 +738,7 @@ def home_first(r, ev, speed):
 
 def set_joint_gains(r, stiffness, damping):
     """Set nullspace.stiffness / nullspace.damping of the joint impedance controller (None = leave it), through the same parameter client that reads them
-    (the `ros2 param set` command line failed with 'Node not found' on a stack with its own domain, 2026-12-03)."""
+    (the `ros2 param set` command line fails with 'Node not found' on a stack with its own ROS domain)."""
     params = [(f"nullspace.{name}", float(val)) for name, val in (("stiffness", stiffness), ("damping", damping)) if val is not None]
     if params:
         try:

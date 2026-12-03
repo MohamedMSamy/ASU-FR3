@@ -622,7 +622,7 @@ RViz (`--rviz`) draws the workspace as a wireframe, green, red while TRIPPED, wi
 
 Switch to the Cartesian controller first, with a target at the current pose so nothing jumps: `./fr3 run <mode> 15 --activate` (for example `./fr3 run real 15 --activate`). While it runs, `./fr3 scale --pos 0.5 --rot 0.3` changes the scales (positions up to the limits printed by the tool). `VR_TELEOP=<file in tools/> ./fr3 vr` picks any other handler.
 
-Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`, `safety_gate.py`) or by the lab work (`ksweep_summary.py`; `box_from_points.py` prints the box 2 cm inside the points of script 07, the rule the workspace numbers came from). Run any of them with `./fr3 run <name>.py`.
+Other files in `tools/` are used by the verbs above (`monitor.py`, `rec_introspection.py`, `vr_*.py`, `safety_gate.py`) or by the lab work (`ksweep_summary.py`). Run any of them with `./fr3 run <name>.py`.
 
 **External torque and wrench** (read-only, `real` and `mujoco` modes): `franka_robot_state_broadcaster` publishes about 1000 times a second `/franka_robot_state_broadcaster/external_joint_torques` (JointState, the effort field), `.../external_wrench_in_base_frame` and `.../external_wrench_in_stiffness_frame` (WrenchStamped, the stiffness frame is the TCP). On the real arm it is Franka's own estimate; in the sim it is the load of the contacts on the robot (no noise, bias or filter). In the sim the wrench is the exact contact wrench at the TCP, the moments included; a contact on the arm instead of the hand is still reported as a TCP wrench, as on the real arm.
 

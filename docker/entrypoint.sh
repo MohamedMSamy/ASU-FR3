@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ASU-FR3 container entrypoint: source ROS and the workspace, select the DDS implementation, run the command.
 #   RMW=cyclone (default) | fastdds       ROS_NETWORK_INTERFACE=lo (default, Cyclone only)
-# Replaces the demo's scripts/setup_middleware.sh. Cyclone reads config/$CYCLONE_CONFIG (default cyclone_config.xml; `./fr3 up isaac`
+# Cyclone reads config/$CYCLONE_CONFIG (default cyclone_config.xml; `./fr3 up isaac`
 # uses cyclone_isaac.xml) - a file of that name mounted at /ws_override/config wins over the baked default.
 set -e
 source "/opt/ros/${ROS_DISTRO:-jazzy}/setup.bash"

@@ -4,9 +4,8 @@ Environment (isaac backend only): ISAAC_JOINT_STATES_TOPIC, ISAAC_JOINT_COMMANDS
 ISAAC_EFFORT_INITIAL_VALUE ("none" leaves the effort command unset), ISAAC_COMMAND_THRESHOLD (empty = plugin default, -1 = publish every cycle).
 
 The launch file and the tests both call `render_robot_description`, so what the tests check is what
-the launch executes. The mappings are the ones the original demo launch passed. `ros2_control`, `arm_id`
-and `hand` are not xacro arguments of fr3_single.urdf.xacro and are ignored by xacro (as in the demo);
-`mujoco_model` is a real argument since M3.3.
+the launch executes. `ros2_control`, `arm_id` and `hand` are not xacro arguments of fr3_single.urdf.xacro
+and are ignored by xacro; `mujoco_model` is.
 
   python3 -m asu_fr3_bringup.description --use-fake-hardware true > robot.urdf
 """
@@ -23,7 +22,6 @@ from asu_fr3_bringup import overlay
 #   isaac:  the same as mujoco: Isaac Sim has gravity ON and nothing there compensates it, so the controllers compensate it, and the MuJoCo stand-in has gravity on too.
 #           If Isaac's gravity is ever switched off, start with CONTROLLERS_FILE=controllers.yaml and FR3_SCENE=scene_fric_v1.xml (compensating a gravity that is off makes the arm rise).
 #   real:   libfranka compensates gravity in the hardware: never use controllers_gravity.yaml there (double compensation).
-# The OLD variants (scene.xml, scene_hand_v1.xml) are in archive/models_old_variants/: copy them back into models/ to use them.
 DEFAULTS = {
     "mujoco": ("scene_fric_gravcomp_v8f.xml", "controllers.yaml"),
     "isaac": ("scene_fric_gravity_v1.xml", "controllers_gravity.yaml"),

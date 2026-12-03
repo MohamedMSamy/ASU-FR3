@@ -12,7 +12,7 @@ when an action has finished, like libfranka's Gripper does on the real hand:
                          success if the width it stopped at is inside the epsilon window around `width`.
   homing()               closes fully, then opens fully (the real hand calibrates its maximum width this way).
   stop()                 no force any more (the finger springs alone): a held object is released.
-Scenes without a simulated hand (the v1/v2 models): the old fake behaviour, a constant width of 0.07 m and every action fails.
+Scenes without a simulated hand (the v1/v2 models): a fake, a constant width of 0.07 m and every action fails.
 """
 import threading
 import time
@@ -29,7 +29,7 @@ from std_msgs.msg import Float64MultiArray
 from std_srvs.srv import Trigger
 
 MAX_WIDTH = 0.08        # m, fully open (franka_description: 2 x 0.04)
-MOVE_FORCE = 30.0       # N per finger during a move. Assumed: libfranka gives no number for a move; the next lab day can check it
+MOVE_FORCE = 30.0       # N per finger during a move. Assumed: libfranka gives no number for a move
 WIDTH_TOL = 0.0005      # m, a move counts as arrived within this
 STALL_SPEED = 0.002     # m/s, slower than this counts as stopped ...
 STALL_TIME = 0.1        # s ... for this long

@@ -11,22 +11,22 @@ spring force stays <= k x lead). Joint targets: sanity -> joint range minus a ma
 States: PASS (nothing changed) / LIMITING (a clamp or limit is active) / HOLD (no fresh measured pose or no input: nothing new forwarded)
 / TRIPPED (output frozen at the last safe target, joint targets not forwarded, stiffness set to GATE["safe_stiffness"]; only
 `./fr3 gate reset` clears it). A TRIP comes from: a joint faster than joint_speed_fraction of its limit (the controller is going
-unstable: vr_1 on 11-19), the measured TCP outside the workspace by trip_margin, the external force estimate above force_trip on any axis
+unstable), the measured TCP outside the workspace by trip_margin, the external force estimate above force_trip on any axis
 or a joint's external torque above ext_torque_trip (3 samples; below the real arm's 20 N collision reflex, so the gate stops first; on
 such a trip the output target is moved to the MEASURED pose and joints, so the arm stops pushing), a stiffness above its ceiling (STIFFNESS_CEILING; the "vr"
 row while a VR node publishes), or a second publisher on a target topic.
 
-Phase 2 (2026-11-27):
+Also:
   * idle sync: while no CRISP motion controller is active (the joint trajectory controller holds or moves the arm), the gate publishes
     the MEASURED pose and joints on the *_safe topics (10 Hz), so a controller switched on later starts from where the arm is, not from
-    an old target (EDGE_CASES 3.20 / 10.3). Tool targets are not forwarded meanwhile (no controller would follow them).
+    an old target. Tool targets are not forwarded meanwhile (no controller would follow them).
   * trajectory guard: while the joint trajectory controller is active the gate reads its reference (controller_state) and, on a
     reference outside the joint ranges minus joint_margin, faster than joint_speed_fraction of the joint limit, or with its TCP (forward
     kinematics of the reference, pinocchio on /robot_description) outside the WORKSPACE, TRIPS and cancels every trajectory goal (the
     controller then holds where it is, at the edge). Any other trip while it is active cancels the goals too.
   * a publisher other than the gate on /target_pose_safe or /target_joint_safe TRIPS (it would bypass every check).
 
-Trajectories (2026-11-28): goals go to the gate's action /safety_gate/follow_joint_trajectory (FollowJointTrajectory, the same
+Trajectories: goals go to the gate's action /safety_gate/follow_joint_trajectory (FollowJointTrajectory, the same
 messages), which checks the WHOLE path before the arm moves (sampled every 10 ms the way the controller interpolates it, from the
 joints now: joint ranges minus joint_margin, joint speeds, the TCP in the workspace on every 3rd sample and the last), then forwards it
 to the trajectory controller and relays feedback, cancel and result. A refused goal aborts with the reason in error_string. While
@@ -116,7 +116,7 @@ class Gate(Node):
         self.out = None             # last output target (pos, Rotation)
         self.meas = None            # measured TCP (pos, Rotation, time)
         self.ws_armed = False       # the workspace trip is armed once the measured TCP has been inside the workspace (start-up readings
-        self.meas_outside = False   # can be wrong for a moment: x -0.67 at home, seen 2026-11-27); before that an outside TCP only holds
+        self.meas_outside = False   # can be wrong for a moment); before that an outside TCP only holds
         self.q = self.dq = None     # measured joints
         self.q_armed = False        # the joint-range watch is armed once every joint has been inside its margin
         self.t_out = None
@@ -335,7 +335,7 @@ class Gate(Node):
             self.trip(f"joint {j + 1} at {self.q[j]:+.3f} rad, within {G['joint_trip_margin']} rad of its range "
                       f"{RANGE_LO[j]:+.3f}..{RANGE_HI[j]:+.3f} (bring it back with 08)")
         self.over = np.where(frac > G["joint_speed_fraction"], self.over + 1, 0)
-        if np.any(self.over >= 3) and self.q_armed and self.ws_armed:   # armed once the state was valid (start-up: see the plugin fix)
+        if np.any(self.over >= 3) and self.q_armed and self.ws_armed:   # armed once the state was valid (start-up readings can be wrong)
             j = int(np.argmax(frac))
             self.trip(f"joint {j + 1} at {self.dq[j]:+.2f} rad/s, above {G['joint_speed_fraction']:.0%} of its limit {VMAX[j]:.2f} "
                       "(the controller is going unstable)")
@@ -386,8 +386,7 @@ class Gate(Node):
             d = float(np.linalg.norm(p - C.clamp_to_workspace(p))) if C.workspace_violation(p) else 0.0
             d_arm = float(np.linalg.norm(self.meas[0] - C.clamp_to_workspace(self.meas[0]))) if (self.meas is not None and C.workspace_violation(self.meas[0])) else 0.0
             # more than 5 mm out is allowed only while the reference is NOT further out than the arm (it leads the arm back in: 08 from an
-            # arm resting outside). Not "d_arm + slack": the arm follows an outward trajectory, so that allowance grew with it and the
-            # reference check never fired (found 2026-11-28 in a test; the measured-TCP trip caught it 15 mm out instead)
+            # arm resting outside). Only a fixed 1 mm slack: an allowance that grew with the arm would let an outward trajectory through.
             if d > 0.005 and d > d_arm + 0.001:
                 bad.append(f"reference TCP {np.round(p, 3).tolist()} {d * 1000:.0f} mm outside the workspace ({C.workspace_violation(p)})")
         if len(m.reference.velocities) == len(m.joint_names):
@@ -637,9 +636,9 @@ class Gate(Node):
                        f"({C.workspace_violation(self.raw[0])})", level="warn")
         rot = self.raw[1]
 
-        # Position follower with braking (2026-11-28): follow the target's own velocity, and close the remaining gap no faster than the
+        # Position follower with braking: follow the target's own velocity, and close the remaining gap no faster than the
         # output can stop at max_lin_decel. A target that stands still (a clamped edge, a jump) is reached decelerating instead of at
-        # full speed: at 0.45 m/s and 300 N/m that full-speed arrival made the arm overshoot an edge by 15 mm and trip the gate.
+        # full speed, which overshoots an edge (15 mm at 0.45 m/s and 300 N/m) and trips the gate.
         vmax, adec = G["max_lin_speed"], G["max_lin_decel"]
         v_tgt = self.v_raw if ("workspace" not in limits and now - self.raw[2] < 0.06) else np.zeros(3)   # clamped or no fresh message: still
         e = tgt - self.out[0]

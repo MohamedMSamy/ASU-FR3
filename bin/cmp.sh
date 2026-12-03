@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compare the LATEST sim log and the LATEST real log of the same test name (offline, no ROS needed).
-# Normally started with ./fr3 cmp NAME [--tag TAG] [--steps]  (copy of crisp_lab/bin/cmp.sh; logs are in data/logs).
+# Normally started with ./fr3 cmp NAME [--tag TAG] [--steps]  (logs are in data/logs).
 #   ./fr3 cmp hold_k300_15 --tag hold
 #   ./fr3 cmp circle_v0.04_k300_15 --tag trace
 #   ./fr3 cmp db_rz_k300_15 --steps          # dead-band tests (the *_steps.csv files)

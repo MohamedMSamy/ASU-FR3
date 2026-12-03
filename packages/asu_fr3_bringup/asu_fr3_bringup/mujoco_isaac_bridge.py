@@ -59,7 +59,7 @@ class Bridge(Node):
         self.n_pub = 0
         self.n_late = 0
 
-        # Isaac Sim's joint-state publisher is RELIABLE / VOLATILE (read with `ros2 topic info -v`, 2026-11-15); the plugin subscribes best effort
+        # Isaac Sim's joint-state publisher is RELIABLE / VOLATILE (read with `ros2 topic info -v`); the plugin subscribes best effort
         self.pub = self.create_publisher(JointState, states_topic, QoSProfile(depth=10))
         self.create_subscription(JointState, commands_topic, self.on_command, QoSProfile(depth=10))
         self.create_timer(5.0, self.report)

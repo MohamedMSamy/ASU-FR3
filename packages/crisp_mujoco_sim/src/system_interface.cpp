@@ -95,9 +95,8 @@ Simulator::CallbackReturn Simulator::on_init(const hardware_interface::HardwareI
       return Simulator::CallbackReturn::ERROR;
     }
 
-    // initial_value is a STRING ("-0.785"): .at(0) took its first character, so the joints started at 48, 45, 48, 45, 48, 49, 48
-    // ('0', '-', '0', '-', '0', '1', '0'). A controller activated before the simulator's first state latched that as its hold
-    // position and drove every joint to its limit: the "rare bad launch" (EDGE_CASES 1.7, found 2026-11-28).
+    // initial_value is a STRING ("-0.785"): parse all of it. Its first character alone gives joints at 48 rad, and a controller
+    // activated before the simulator's first state latches that as its hold position and drives every joint to its limit.
     if (!(joint.state_interfaces[0].initial_value.empty())) {
       try {
         m_positions[joint_idx] = std::stod(joint.state_interfaces[0].initial_value);
@@ -155,7 +154,6 @@ Simulator::return_type Simulator::prepare_command_mode_switch(
 Simulator::return_type Simulator::read([[maybe_unused]] const rclcpp::Time & time,
                                        [[maybe_unused]] const rclcpp::Duration & period)
 {
-  /*RCLCPP_INFO_STREAM_THROTTLE(rclcpp::get_logger("Simulator"), *clock, 1000, "Reading state values" << m_positions[0]);*/
   MuJoCoSimulator::getInstance().read(m_positions, m_velocities, m_efforts);
   MuJoCoSimulator::getInstance().readRobotState(m_robot_state);
   return return_type::OK;
@@ -164,7 +162,6 @@ Simulator::return_type Simulator::read([[maybe_unused]] const rclcpp::Time & tim
 Simulator::return_type Simulator::write([[maybe_unused]] const rclcpp::Time & time,
                                         [[maybe_unused]] const rclcpp::Duration & period)
 {
-  /*RCLCPP_INFO_STREAM_THROTTLE(rclcpp::get_logger("Simulator"), *clock, 1000, "Writing effort commands" << m_effort_commands[0]);*/
   MuJoCoSimulator::getInstance().write(m_effort_commands);
   return return_type::OK;
 }

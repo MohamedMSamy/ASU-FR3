@@ -60,7 +60,7 @@ public:
   std::vector<double> fric_vs;
   bool buildFriction(const rclcpp::Logger & logger);
   // Joint torque reading (eff_state, robot state tau_J): link side like the real torque sensors (after the gearbox) if the model has
-  // <numeric name="link_side_torque" data="1"/>, else the actuator torque alone (the old reading, which includes the joint friction).
+  // <numeric name="link_side_torque" data="1"/>, else the actuator torque alone (which includes the joint friction).
   bool link_side = false;
   std::vector<double> tau_link;
   void updateLinkTorque();

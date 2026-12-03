@@ -11,7 +11,7 @@
 #   ./fr3 vr [mode] [--pos S --rot S ...]     Quest 2 teleop: ROS-TCP endpoint + vr_* tools inside the running stack
 #   ./fr3 scale [mode] --pos S --rot S        change the VR scales while ./fr3 vr runs
 #   ./fr3 setk [mode] <k_pos> <k_rot>         set the Cartesian stiffness live (no restart)
-#   ./fr3 gate [mode] status|reset            the safety gate: its state, or clear a TRIP (archive/docs/SAFETY_GATE.md)
+#   ./fr3 gate [mode] status|reset            the safety gate: its state, or clear a TRIP
 #   ./fr3 rec [mode] NAME SECONDS [--period S] [--mean]   record the controller introspection stream (1 kHz; --period S = one row every S s) to data/logs
 #   ./fr3 cmp NAME [--tag T] [--steps]        compare the latest sim and real log of a test (offline, no stack needed)
 #   ./fr3 cmp-all                             the same for the whole standard test set
@@ -19,7 +19,7 @@
 #   ./fr3 build                               build the image from the Dockerfile in this folder (the first time: about an hour)
 #   ./fr3 urdf [--keep-ros2-control]          export a plain URDF + meshes to ./data/urdf (for Isaac Sim, MoveIt, ...)
 #   ./fr3 ctl [mode] [verb ...]               ros2 control inside the container (default: list_controllers)
-#   ./fr3 gripper [mode] [open|close|toggle|move W|status] [options]   Franka Hand; no argument = toggle; real, or mujoco with a v3 scene (./fr3 gripper --help)
+#   ./fr3 gripper [mode] [open|close|toggle|move W|status] [options]   Franka Hand; no argument = toggle; real, or mujoco with a scene that has fingers (./fr3 gripper --help)
 #   ./fr3 ros2 [mode] <args>                  ANY ros2 command inside the container, e.g. ./fr3 ros2 topic info /target_pose -v
 #   ./fr3 exec [mode] <command ...>           ANY command inside the container (python3, bash -c '...', ls, ...), ROS and DDS ready
 set -euo pipefail
@@ -42,7 +42,7 @@ cyclone_for() { case "$1" in isaac) echo cyclone_isaac.xml;; *) echo cyclone_con
 # controllers do (use_gravity_compensation: true). If a simulator's gravity is switched off, use CONTROLLERS_FILE=controllers.yaml (compensating a gravity that is off
 # makes the arm rise). Same table: asu_fr3_bringup/description.py.
 controllers_for() { case "$1" in real) echo controllers_real.yaml;; mujoco) echo controllers.yaml;; *) echo controllers_gravity.yaml;; esac; }
-# MuJoCo scene: sim = v8f (the most realistic arm, joint numbers fitted to the real runs, with fingers and the gripper; v8 = the same arm without fingers), isaac stand-in = v1 with gravity. Old variants: archive/models_old/ and archive/models_old_variants/ (copy back into models/ to use).
+# MuJoCo scene: sim = v8f (the most realistic arm, joint numbers fitted to the real runs, with fingers and the gripper; v8 = the same arm without fingers), isaac stand-in = v1 with gravity.
 scene_for() { case "$1" in mujoco) echo scene_fric_gravcomp_v8f.xml;; *) echo scene_fric_gravity_v1.xml;; esac; }
 dc() { local mode="$1"; shift; MODE="$mode" ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-$(domain_for "$mode")}" CYCLONE_CONFIG="${CYCLONE_CONFIG:-$(cyclone_for "$mode")}" CONTROLLERS_FILE="${CONTROLLERS_FILE:-$(controllers_for "$mode")}" FR3_SCENE="${FR3_SCENE:-$(scene_for "$mode")}" \
          docker compose -p "${FR3_PROJECT:-asu-fr3}-$mode" "$@"; }
@@ -66,7 +66,7 @@ mode_arg() { MODE_ARG=mujoco; case "${1:-}" in mujoco|isaac|real) MODE_ARG="$1";
 # ~/.Xauthority is mounted for RViz; Docker would create a directory of that name if the file does not exist.
 prepare_host() { mkdir -p config models scripts tools bin examples data/logs; [ -e "$HOME/.Xauthority" ] || touch "$HOME/.Xauthority"; }
 
-# `./fr3 up real`: nothing else may hold the arm, then the checklist (bin/real_checklist.py: the safety box, lab_config.py and controller file in use, gains, IP, domain), then you type go.
+# `./fr3 up real`: nothing else may hold the arm, then the checklist (bin/real_checklist.py: the workspace, lab_config.py and controller file in use, gains, IP, domain), then you type go.
 real_gate() {
   local busy ip="${ROBOT_IP:-172.16.0.2}" cf="${CONTROLLERS_FILE:-controllers_real.yaml}" dom="${ROS_DOMAIN_ID:-101}"
   busy=$(docker ps --format '{{.Names}}' | grep -E '^(asu-fr3-real|crisp-real)' || true)
@@ -97,7 +97,7 @@ resolve_script() { local n="$1" f
   fi
   [[ "$n" == *.py ]] && echo "$n" || echo "$n.py"; }
 
-# "sim" (the old bin/run.sh name) means mujoco, wherever a mode is expected
+# "sim" means mujoco, wherever a mode is expected
 args=(); for a in "$@"; do [ "$a" = sim ] && a=mujoco; args+=("$a"); done; set -- "${args[@]+"${args[@]}"}"
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in ""|-h|--help|help|build|bundle) ;; *) prepare_host;; esac

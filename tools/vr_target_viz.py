@@ -26,7 +26,7 @@ from tf2_ros.buffer import Buffer
 from tf2_ros.transform_listener import TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
-BOX = None   # the old safety box is gone (2026-11-27): the safety gate draws the real, radial workspace on /safety_gate/workspace_markers
+BOX = None   # the workspace is drawn by the safety gate (/safety_gate/workspace_markers)
 
 S = math.sqrt(0.5)
 

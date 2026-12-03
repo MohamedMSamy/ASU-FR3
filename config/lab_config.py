@@ -14,9 +14,8 @@ from scipy.spatial.transform import Rotation
 # ----------------------------------------------------------------------------
 # Where things live
 # ----------------------------------------------------------------------------
-# ASU-FR3: inside the image this file may be loaded from /ws_override/config, so the root is taken from ASU_FR3_DIR
-# (the baked defaults, /opt/asu_fr3).  Logs go to FR3_LOG_DIR and your own files (waypoint CSVs ...) to FR3_DATA_DIR,
-# both on the host in ./data (mounted at /home/ros/data).  Example files shipped with the image are in examples/.
+# Inside the image this file may be loaded from /ws_override/config, so the root comes from ASU_FR3_DIR (default /opt/asu_fr3).
+# Logs go to FR3_LOG_DIR and your own files (waypoint CSVs ...) to FR3_DATA_DIR, both in ./data on the host.
 LAB_ROOT = Path(os.environ.get("ASU_FR3_DIR", str(Path(__file__).resolve().parent.parent)))
 DATA_DIR = Path(os.environ.get("FR3_DATA_DIR", str(LAB_ROOT / "data")))
 LOG_DIR = Path(os.environ.get("FR3_LOG_DIR", str(DATA_DIR / "logs")))
@@ -55,27 +54,18 @@ READY_Q = np.array([0.0, -np.pi / 4, 0.0, -3 * np.pi / 4, 0.0, np.pi / 2, np.pi 
 # Hand pointing straight down.  Quaternion in scipy order (x, y, z, w).
 DOWN = Rotation.from_quat([1.0, 0.0, 0.0, 0.0])
 
-# Default Cartesian start point for the tests and the VR home button (base frame, metres): the TCP at READY_Q (script 08's home), hand
-# pointing DOWN (the TCP orientation at READY_Q is DOWN exactly, yaw 0; FK of the v8f model: 0.30689 0 0.48688). Until 2026-12-03 it
-# was 0.40 0.00 0.45, 9 cm away from where 08 leaves the arm. The VR reset gets there by the Cartesian controller, so the joint posture
-# is not guaranteed to be READY_Q.
+# Default Cartesian start point for the tests and the VR home button (base frame, m): the TCP at READY_Q, hand DOWN.
+# The VR reset gets there through the Cartesian controller, so the joint posture there is not guaranteed to be READY_Q.
 READY_POS = np.array([0.307, 0.00, 0.487])
 
 # ----------------------------------------------------------------------------
-# Safety limits, per mode.  The scripts REFUSE to command anything outside the
-# box, and cap speeds.  Tighten the "real" column for your table/fixtures.
+# Safety limits.  The scripts REFUSE to command anything outside the workspace, and cap speeds.
 # ----------------------------------------------------------------------------
-# ----------------------------------------------------------------------------
-# WORKSPACE: ONE region for sim and real (Mohamed, 2026-11-27), radial because the arm's reach is round: a slice of a thick ring
-# around the base axis (radius r = sqrt(x^2 + y^2), azimuth atan2(y, x), height z) cut by a sphere (reach) around 'shoulder'.
-# Numbers from tools/ws_from_limits.sh (2026-11-28): the largest such region the arm reaches with the hand down inside its joint
-# ranges, without hitting itself or the table (check: tools/ws_from_limits.sh check). Azimuth, z_min and r_min chosen.
-# Before: from data/box_points.csv (12 points moved to by hand on 2026-11-26, 2 cm inside): r 0.28..0.747, azimuth -73.9..67.6,
-# z 0.033..0.771, reach 0.802 about the shoulder (0, 0, 0.333); 3987 of its grid points are not reachable with the hand down.
-# Used by the scripts (check_bounds), the VR clamp handler and the safety gate (tools/safety_gate.py), in every mode.
-# ----------------------------------------------------------------------------
-# Last set 2026-11-28 (Mohamed): r_min 0.24 and azimuth +-75 chosen, the rest from tools/ws_from_limits.sh fit; `check` passes.
-#   was: r_min 0.22, r_max 0.747, az_min_deg -90.0, az_max_deg 90.0, z_min 0.035, z_max 0.771, reach 0.802, centre z 0.333 (an untested edit)
+# WORKSPACE: one region for sim and real, radial because the arm's reach is round: a slice of a thick ring around the base axis
+# (radius r = sqrt(x^2 + y^2), azimuth atan2(y, x), height z) cut by a sphere (reach) around 'shoulder'. r_min, azimuth and z_min
+# are chosen; the rest is the largest such region the arm reaches with the hand down inside its joint ranges, without hitting
+# itself or the table (from tools/ws_from_limits.sh; `tools/ws_from_limits.sh check` verifies it after an edit).
+# Used by the scripts (check_bounds), the VR clamp handler and the safety gate, in every mode.
 WORKSPACE = dict(
     r_min=0.24, r_max=0.778,
     az_min_deg=-75.0, az_max_deg=75.0,
@@ -171,10 +161,9 @@ if _bad:
 
 
 # ----------------------------------------------------------------------------
-# STIFFNESS CEILINGS (Mohamed, 2026-11-27): k_pos [N/m], k_rot [N m/rad] of the cartesian_impedance_controller. VR streams at most
-# k_rot 30 (11-19: k_rot 60 under VR spun the wrist into the velocity reflex; the sim shows the same 20 Hz chatter with its 2 ms delay),
-# scripts at most 60. `./fr3 setk` refuses above the "scripts" row; the safety gate trips if a VR publisher is live with k_rot above 30.
-# Raise only here (a file edit, recorded in git and in every log JSON).
+# STIFFNESS CEILINGS: k_pos [N/m], k_rot [N m/rad] of the cartesian_impedance_controller. VR streams at most k_rot 30 (k_rot 60
+# under VR drove the wrist into the real arm's velocity reflex), scripts at most 60. `./fr3 setk` refuses above the "scripts" row;
+# the safety gate trips if a VR publisher is live with k_rot above the "vr" row. Raise only here (recorded in git and every log JSON).
 # ----------------------------------------------------------------------------
 STIFFNESS_CEILING = dict(scripts=(900.0, 60.0), vr=(900.0, 30.0))
 
@@ -182,16 +171,16 @@ STIFFNESS_CEILING = dict(scripts=(900.0, 60.0), vr=(900.0, 30.0))
 # SAFETY GATE (tools/safety_gate.py; archive/docs/SAFETY_GATE.md). The controllers listen on target_pose_safe / target_joint_safe;
 # only the gate publishes there. Same numbers in every mode.
 # ----------------------------------------------------------------------------
-# The real arm's collision reflex (11-29: a hand push reached Fx 20.0 N and Franka stopped with cartesian_reflex): the gate's force
-# trips may never be set above these. The joint value is not measured: libfranka's examples use 20 N m.
+# The real arm's collision reflex (a hand push stopped it with cartesian_reflex at Fx 20 N): the gate's force trips must stay
+# below these. The joint value is not measured: libfranka's examples use 20 N m.
 REFLEX_FORCE = 20.0     # N, per axis
 REFLEX_TORQUE = 20.0    # N m, per joint
 
 GATE = dict(
     max_lead_pos=0.05,       # m: target at most this far from the measured TCP (force <= k_pos x 0.05: 45 N at 900, 15 N at 300)
     max_lead_rot=0.35,       # rad: the same for the orientation (the controller clips at 0.5)
-    max_lin_speed=0.45,      # m/s: the output target moves at most this fast (any step becomes a ramp). 0.45 = the fastest profile
-                             # (heat_hard; Mohamed 2026-11-28): at 0.30 it throttled heat_hard and script 19's lag guard stopped it
+    max_lin_speed=0.45,      # m/s: the output target moves at most this fast (any step becomes a ramp). Must be >= the fastest
+                             # LIMITS profile, or the gate throttles it and script 19's lag guard stops the run
     max_ang_speed=1.0,       # rad/s
     max_lin_decel=1.5,       # m/s^2: the output slows down at most this hard as it reaches a target that stands still (no full-speed arrival)
     max_joint_lead=0.25,     # rad: joint target at most this far from the measured joint
@@ -199,23 +188,19 @@ GATE = dict(
     joint_speed_fraction=0.70,   # TRIP when |dq| of any joint passes this fraction of its limit (HEAT_GUARD joint_speed_limit), 3 samples
     trip_margin=0.015,       # m: TRIP when the measured TCP is this far outside the workspace (a push, a fault)
     joint_trip_margin=0.05,  # rad: TRIP when a MEASURED joint comes this close to its hard range (before the robot's own reflex)
-    force_trip=15.0,         # N: TRIP when the external force estimate (franka_robot_state_broadcaster, stiffness frame) passes this on any
-                             # axis, 3 samples in a row. Never above REFLEX_FORCE (checked below): the gate must stop before the real arm's
-                             # own collision reflex. Lower as you like (here, or at run time: the gate's ROS parameter, lower only).
-                             # Mohamed 2026-11-30. Same signal in the sim (the plugin fills Franka's robot state from MuJoCo's contacts)
-    ext_torque_trip=15.0,    # N m: the same for the external torque estimate of any joint (never above REFLEX_TORQUE)
-    ext_filter_s=0.03,       # s: first-order low-pass on both estimates before the trip test. The sim's first touch of the table is a 10 ms
-                             # impact spike (0 -> 107 N -> under 3 N in 10 ms at 0.02 m/s, 2026-11-30) that tripped the raw signal at any
-                             # contact; Franka's own estimate is filtered too (tau_ext_hat_filtered)
+    force_trip=15.0,         # N: TRIP when the external force estimate (franka_robot_state_broadcaster, stiffness frame) passes this
+                             # on any axis, 3 samples in a row. Must stay below REFLEX_FORCE so the gate stops before the arm's reflex.
+                             # Can be lowered at run time (the gate's ROS parameter, lower only). The sim fills it from MuJoCo's contacts
+    ext_torque_trip=15.0,    # N m: the same for the external torque estimate of any joint (below REFLEX_TORQUE)
+    ext_filter_s=0.03,       # s: low-pass on both estimates before the trip test; the raw sim signal spikes for ~10 ms on any first
+                             # contact. Franka filters its own estimate too (tau_ext_hat_filtered)
     pose_max_age=0.10,       # s: no fresh measured pose -> HOLD (nothing new forwarded)
     safe_stiffness=(300.0, 15.0),  # set on every TRIP (calms an oscillating controller)
     vr_node_pattern="vr",    # a publisher whose node name contains this is treated as VR (ceiling "vr")
 )
 
 LIMITS = {
-    # sim and real share EVERYTHING since 2026-11-27 (Mohamed): the same workspace (bounds_* = its bounding box, the check itself is
-    # workspace_violation) and the same speeds, so a sim test is the test the real arm will get. (Before: sim box x 0.20..0.65, z 0.25..0.75,
-    # speed 0.10/cap 0.30; real box x 0.30..0.54, y -0.38..0.38, z 0.10..0.55.)
+    # Every profile uses the workspace (bounds_* is only its bounding box; the real check is workspace_violation).
     "real": dict(
         bounds_min=workspace_box()[0],
         bounds_max=workspace_box()[1],
@@ -227,9 +212,8 @@ LIMITS = {
     ),
 }
 
-# The "heat" profile (19_heat_cycle.py): the box of the REAL arm in both modes, and the speeds the digital twin team asked for
-# (lin 0.25 m/s, cap 0.30, accel 0.8, ang 0.45 rad/s). The "real" column above is NOT touched: no other script gets faster. A script chooses
-# the profile by calling use_profile("heat") before it builds its argument defaults; nothing else changes unless a script asks.
+# The "heat" profile (19_heat_cycle.py): the speeds the digital twin team asked for. A script chooses it by calling
+# use_profile("heat") before it builds its argument defaults; no other script gets faster.
 LIMITS["heat"] = dict(
     bounds_min=workspace_box()[0],
     bounds_max=workspace_box()[1],

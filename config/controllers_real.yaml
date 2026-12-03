@@ -147,7 +147,7 @@
 
       nullspace: 
         stiffness: 5.0
-        projector_type: none  # So we are directly controlling the joints!
+        projector_type: none  # no nullspace projection: the joint spring acts on the joints directly
         damping: 0.5
         max_tau: 5.0
         regularization: 1.0e-06
@@ -200,11 +200,6 @@
       nullspace: 
         stiffness: 2.0
 
-      #log:
-      #  enabled: true
-      #  control_values: true
-      #  computed_torques: true
-        
       use_friction: true
       use_coriolis_compensation: true
       use_operational_space: false

@@ -16,7 +16,7 @@ This project builds on and includes code from:
 - joint_state_topic_hardware_interface  (Apache-2.0)  ros-controls.
 - ros_tcp_endpoint  (Apache-2.0)  Unity Technologies. https://github.com/Unity-Technologies/ROS-TCP-Endpoint (tag ROS2v0.7.0). Built into the image from source.
 - quest2ros  (MIT, confirmed by the project owner)  https://github.com/Quest2ROS/quest2ros. Built into the image from source (messages OVR2ROSInputs and OVR2ROSHapticFeedback).
-- tools/ and bin/ (vr_teleop*.py, vr_gripper.py, vr_target_viz.py, rec_introspection.py, box_from_points.py, ksweep_summary.py, vr_up.sh, setk.sh, rec.sh, cmp.sh, cmp_all.sh) and scripts/: written for the ASU lab (crisp_lab), Apache-2.0 with this project.
+- tools/ and bin/ (vr_teleop*.py, vr_gripper.py, vr_target_viz.py, rec_introspection.py, ksweep_summary.py, vr_up.sh, setk.sh, rec.sh, cmp.sh, cmp_all.sh) and scripts/: written for the ASU lab (crisp_lab), Apache-2.0 with this project.
 - rt-tests (cyclictest, GPL-2.0)  installed from the Ubuntu archive with apt; not part of this repository.
 
 The MIT license text for the TUM LSY code:

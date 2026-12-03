@@ -2,7 +2,7 @@
 """real_checklist.py  --  what `./fr3 up real` prints before it asks you to type 'go'.
 
 Runs in a one-off container (no ROS, no network traffic to the robot). It reads the FILES THE STACK WILL USE (your ./config
-overrides the baked defaults, exactly like the launch does) and prints: the safety box and speed caps of the real arm, where
+overrides the baked defaults, exactly like the launch does) and prints: the workspace and speed caps of the real arm, where
 lab_config.py comes from, the controller file with its gains and the settings that matter on the real arm, the robot IP and the
 ROS domain, and the checklist for the lab. It only informs: the decision is yours.
 
@@ -36,7 +36,7 @@ def main():
     print(f"  robot IP        : {ip}")
     print(f"  ROS domain      : {dom}   (DDS: Cyclone on the loopback interface, as in the sim)")
 
-    # ---- lab_config.py: the safety box
+    # ---- lab_config.py: the workspace
     lc_path, lc_src = locate("lab_config.py")
     os.environ["CRISP_LAB_MODE"] = "real"
     sys.path.insert(0, os.path.dirname(lc_path))

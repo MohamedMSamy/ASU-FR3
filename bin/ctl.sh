@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Container-local replacement for crisp_lab/bin/ctl.sh, used by the scripts in scripts/ when they run INSIDE the stack's
-# container (ROS 2 Jazzy on both sides, so the controller list is read correctly). The first argument (sim|real) is ignored.
+# ros2 control for the scripts in scripts/ when they run INSIDE the stack's container. The first argument (sim|real) is ignored.
 #   ctl.sh sim                              list the controllers
 #   ctl.sh sim switch_controllers --deactivate A --activate B
 #   ctl.sh sim ros2 topic hz /clock         any ros2 command, stopped after CTL_TIMEOUT (default 10) seconds

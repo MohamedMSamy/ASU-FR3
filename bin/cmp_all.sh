@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compare sim vs real for the whole standard test set (the standard lab set), one block per test.
-# Normally started with ./fr3 cmp-all  (copy of crisp_lab/bin/cmp_all.sh; logs are in data/logs).
+# Normally started with ./fr3 cmp-all  (logs are in data/logs).
 #   ./fr3 cmp-all                    # gains tag k300_15
 #   GAINS=k600_20 ./fr3 cmp-all      # another gain step (the tag you put in the --log names)
 #   CMP_B=sim ./fr3 cmp-all          # smoke test: sim against sim
