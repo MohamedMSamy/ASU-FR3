@@ -45,8 +45,18 @@ controllers_for() { case "$1" in real) echo controllers_real.yaml;; mujoco) echo
 # MuJoCo scene: sim = v8f (the most realistic arm, joint numbers fitted to the real runs, with fingers and the gripper; v8 = the same arm without fingers), isaac stand-in = v1 with gravity.
 # TCP in the hand frame for the URDF (the controllers and the gate use fr3_hand_tcp): the stock hand 0 0 0.1034; v9f (custom fin-ray gripper) -0.00135 0 0.12012.
 # FR3_TCP_XYZ="x y z" overrides (needed for the real arm with the custom gripper: FR3_TCP_XYZ="-0.00135 0 0.12012" ./fr3 up real).
-tcp_for() { case "$1" in *v9f*) echo "-0.00135 0 0.12012";; *) echo "0 0 0.1034";; esac; }
-custom_hand_for() { case "$1" in *v9f*) echo 1;; *) echo 0;; esac; }   # 1: the URDF gets the custom fin-ray gripper (models/fr3_custom_hand.xacro), as the v9f physics model has
+# is the scene (or the model file it includes) the custom-gripper model? By name (scene_fric_gravcomp_v9f.xml) or by content: a play scene made by
+# tools/sim_scene.py --model v9f is called scene_play.xml, but its model file says fr3_hand_v9f.
+is_v9f_scene() {
+  case "$1" in *v9f*) return 0;; esac
+  local f="models/$1" inc
+  [ -f "$f" ] || return 1
+  grep -q "fr3_hand_v9f" "$f" && return 0
+  for inc in $(grep -o 'include file="[^"]*"' "$f" | cut -d'"' -f2); do [ -f "models/$inc" ] && grep -q "fr3_hand_v9f" "models/$inc" && return 0; done
+  return 1
+}
+tcp_for() { if is_v9f_scene "$1"; then echo "-0.00135 0 0.12012"; else echo "0 0 0.1034"; fi; }
+custom_hand_for() { if is_v9f_scene "$1"; then echo 1; else echo 0; fi; }   # 1: the URDF gets the custom fin-ray gripper (models/fr3_custom_hand.xacro), as the v9f physics model has
 scene_for() { case "$1" in mujoco) echo scene_fric_gravcomp_v8f.xml;; *) echo scene_fric_gravity_v1.xml;; esac; }
 dc() { local mode="$1"; shift; MODE="$mode" ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-$(domain_for "$mode")}" CYCLONE_CONFIG="${CYCLONE_CONFIG:-$(cyclone_for "$mode")}" CONTROLLERS_FILE="${CONTROLLERS_FILE:-$(controllers_for "$mode")}" FR3_SCENE="${FR3_SCENE:-$(scene_for "$mode")}" FR3_TCP_XYZ="${FR3_TCP_XYZ:-$(tcp_for "${FR3_SCENE:-$(scene_for "$mode")}")}" FR3_CUSTOM_HAND="${FR3_CUSTOM_HAND:-$(custom_hand_for "${FR3_SCENE:-$(scene_for "$mode")}")}" \
          docker compose -p "${FR3_PROJECT:-asu-fr3}-$mode" "$@"; }

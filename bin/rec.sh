@@ -18,4 +18,4 @@ LOGS="${FR3_LOG_DIR:-/home/ros/data/logs}"; mkdir -p "$LOGS"
 FINAL="$LOGS/${NAME}_${MODE}_${STAMP}_intro.csv"
 for d in /ws_override/tools /opt/asu_fr3/tools; do [ -f "$d/rec_introspection.py" ] && { T="$d/rec_introspection.py"; break; }; done
 python3 - "$FINAL" "$SECS" "$@" < "$T"      # writes the file while recording (a kill keeps what was written)
-echo "saved: $FINAL"
+echo "saved: $FINAL (a controller switch starts a new part: ${FINAL%.csv}_part2.csv, ...)"

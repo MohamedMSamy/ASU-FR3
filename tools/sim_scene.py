@@ -56,7 +56,7 @@ def main():
     ap.add_argument("--x", type=float, default=0.45, help="table centre x in m (default 0.45)")
     ap.add_argument("--table-top", type=float, default=0.30, help="height of the table top in m (default 0.30)")
     ap.add_argument("--friction", type=float, default=1.0, help="the objects' sliding friction (default 1)")
-    ap.add_argument("--model", default="v8f", help="the model with fingers to build on: v8f (default, the sim default), v5 or v3")
+    ap.add_argument("--model", default="v9f", help="the model with fingers to build on: v9f (default, NOT the sim default), v5 or v3")
     a = ap.parse_args()
     global ROBOT_SRC, SCENE_SRC
     ROBOT_SRC, SCENE_SRC = f"fr3_fric_gravcomp_{a.model}.xml", f"scene_fric_gravcomp_{a.model}.xml"

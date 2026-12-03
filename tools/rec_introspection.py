@@ -103,7 +103,7 @@ node = rclpy.create_node("lab_rec_introspection")
 pose = PoseTap(node, names=("tcp", "target", "vr", "safe", "gate", "franka", "wrench"))   # TCP, target, VR hand pose, the gate's output target and state, theta and tau_J_d of the robot state: sampled and held at every row
 names = {}                # names_version -> controller-manager column names
 pending = []              # rows that arrived before their names did
-st = dict(file=None, writer=None, ver=None, ncols=0, n=0, t_first=None, last=None, skipped=0, last_pv=None,
+st = dict(file=None, writer=None, ver=None, ncols=0, n=0, t_first=None, last=None, skipped=0, last_pv=None, part=1, t0=None, paths=[],
           flushed=time.time(), win=None, win_t0=None, win_pv=None, win_last_stamp=None)
 vr_idx = [i for i, c in enumerate(pose.columns) if c.startswith("vr_")]
 vr_seen = set()
@@ -171,9 +171,13 @@ def write_row(stamp, values, pv, extra=()):
 
 def open_file(version, first_stamp):
     cols = names[version]
-    st["file"] = open(out, "w", newline="")
+    path = out if st["part"] == 1 else out[:-4] + f"_part{st['part']}.csv" if out.endswith(".csv") else out + f"_part{st['part']}"
+    st["paths"].append(path)
+    st["file"] = open(path, "w", newline="")
     st["writer"] = csv.writer(st["file"])
-    st["ver"], st["ncols"], st["t_first"] = version, len(cols), first_stamp
+    if st["t0"] is None:
+        st["t0"] = first_stamp
+    st["ver"], st["ncols"], st["t_first"] = version, len(cols), st["t0"]          # t counts from the start of the whole recording
     fr = [friendly(c) for c in cols]
     st["friendly"] = fr
     # indexes for the --mean summaries
@@ -237,8 +241,24 @@ def on_values(m):
             handle(r[0], r[2], r[3])
         pending.clear()
     if m.names_version != st["ver"] or len(m.values) != st["ncols"]:
-        st["skipped"] += 1                            # the controller-manager column set changed: this file keeps the first set
-        return
+        # the controller-manager column set changed (a controller was switched): this file is finished, the recording goes on in <name>_part2.csv, ...
+        if m.names_version not in names or len(m.values) != len(names[m.names_version]):
+            if len(pending) < 5000:
+                pending.append((stamp, m.names_version, list(m.values), pv))
+            st["skipped"] += 1                        # names of the new set not here yet (the first rows of a part can be lost)
+            return
+        if use_mean and st["win"] is not None:
+            flush_window(st["win_last_stamp"] if st.get("win_last_stamp") else st["last"] or st["t_first"], st.get("win_pv") or pv)
+        st["file"].close()
+        finalize(st["paths"][-1])
+        st["part"] += 1
+        st["win"], st["win_t0"], st["last"] = None, None, None
+        open_file(m.names_version, stamp)
+        queued = [r for r in pending if r[1] == m.names_version and len(r[2]) == len(names[m.names_version])]
+        for r in queued:
+            handle(r[0], r[2], r[3])
+        pending.clear()
+        print(f"[rec] controller set changed at {stamp - st['t0']:.1f} s: continuing in {st['paths'][-1]}", flush=True)
     handle(stamp, m.values, pv)
 
 
@@ -263,6 +283,22 @@ def handle(stamp, values, pv):
         write_row(stamp, values, pv)
 
 
+def finalize(path):
+    """drop the vr_* columns that never had data from one finished file"""
+    dead = [i for i in vr_idx if i not in vr_seen]
+    if not dead:
+        return
+    dead_names = {pose.columns[i] for i in dead}
+    with open(path) as fin, open(path + ".tmp", "w", newline="") as fout:
+        w = csv.writer(fout)
+        keep = None
+        for row in csv.reader(fin):
+            if keep is None:                               # header: drop the dead vr_* columns by NAME (their position moves with the layout)
+                keep = [j for j, c in enumerate(row) if c not in dead_names]
+            w.writerow([row[j] for j in keep])
+    os.replace(path + ".tmp", path)
+
+
 qos_n = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 qos_v = QoSProfile(depth=1000, reliability=ReliabilityPolicy.BEST_EFFORT)
 node.create_subscription(StatisticsNames, "/controller_manager/introspection_data/names", on_names, qos_n)
@@ -282,19 +318,9 @@ if st["file"] is None:
 if use_mean and st["win"] is not None:           # the last, shorter window is written too: the end of the recording is not lost
     flush_window(st["win_last_stamp"] if st.get("win_last_stamp") else st["last"] or st["t_first"], st.get("win_pv") or pose.snapshot())
 st["file"].close()
-dead = [i for i in vr_idx if i not in vr_seen]            # vr_* columns appear only if a headset sent data
-if dead:
-    dead_names = {pose.columns[i] for i in dead}
-    with open(out) as fin, open(out + ".tmp", "w", newline="") as fout:
-        w = csv.writer(fout)
-        keep = None
-        for row in csv.reader(fin):
-            if keep is None:                               # header: drop the dead vr_* columns by NAME (their position moves with the layout)
-                keep = [j for j, c in enumerate(row) if c not in dead_names]
-            w.writerow([row[j] for j in keep])
-    os.replace(out + ".tmp", out)
+finalize(st["paths"][-1])
 n = st["n"]
 dt = (st["last"] - st["t_first"]) / max(1, n - 1) * 1000
 mode = "every 1 kHz sample" if period <= 0 else (f"one row every {period:g} s, " + ("window mean" if use_mean else "instantaneous"))
-print(f"recorded {n} rows ({mode}), mean row period {dt:.3f} ms, -> {out}"
-      + (f"  ({st['skipped']} rows skipped: the column set changed)" if st["skipped"] else ""))
+print(f"recorded {n} rows ({mode}), mean row period {dt:.3f} ms, -> {', '.join(st['paths'])}"
+      + (f"  ({st['skipped']} rows skipped: the names of a new column set had not arrived yet)" if st["skipped"] else ""))
