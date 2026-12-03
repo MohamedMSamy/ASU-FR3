@@ -27,6 +27,7 @@
 
   <asset>
     <material name="black" rgba=".2 .2 .2 1"/>
+    <material name="metal" rgba="0.6 0.6 0.62 1"/>
     <material name="white" rgba="1 1 1 1"/>
     <material name="red" rgba="1 0.072272 0.039546 1"/>
     <material name="gray" rgba="0.863156 0.863156 0.863157 1"/>
@@ -80,8 +81,12 @@
     <mesh file="finger_0.obj"/>
     <mesh file="finger_1.obj"/>
     <mesh name="hand_coll" file="hand.stl"/>
-    <mesh name="custom_finger_1" file="custom_finger_1.stl"/>
-    <mesh name="custom_finger_2" file="custom_finger_2.stl"/>
+    <mesh name="custom_finger_1_fin" file="custom_finger_1_fin.stl"/>
+    <mesh name="custom_finger_1_bracket" file="custom_finger_1_bracket.stl"/>
+    <mesh name="custom_finger_1_screws" file="custom_finger_1_screws.stl"/>
+    <mesh name="custom_finger_2_fin" file="custom_finger_2_fin.stl"/>
+    <mesh name="custom_finger_2_bracket" file="custom_finger_2_bracket.stl"/>
+    <mesh name="custom_finger_2_screws" file="custom_finger_2_screws.stl"/>
     <mesh name="custom_camera_holder" file="custom_camera_holder.stl"/>
     <mesh name="custom_d405_camera" file="custom_d405_camera.stl"/>
   </asset>
@@ -177,15 +182,17 @@
                         <geom mesh="hand_4" material="white" class="visual"/>
                         <geom name="hand_collision" class="collision" mesh="hand_coll"/>
                         <geom mesh="custom_camera_holder" material="black" class="visual" pos="0.00000 0.00000 -0.00300"/>
-                        <geom mesh="custom_d405_camera" material="gray" class="visual" pos="0.00000 0.00000 -0.00300"/>
+                        <geom mesh="custom_d405_camera" material="white" class="visual" pos="0.00000 0.00000 -0.00300"/>
                         <geom name="camera_holder_collision" class="collision" type="box" pos="0.04400 0.00000 0.02020" size="0.0295 0.021 0.0262"/>
                         <geom name="d405_collision" class="collision" type="box" pos="0.04770 0.00000 0.04480" size="0.0232 0.021 0.0209"/>
                         <site name="hand_tcp" pos="-0.00135 0.0 0.12012"/>
                         <body name="leftfinger" gravcomp="1" pos="0 -0.0215 0">
                           <joint name="fr3_finger_joint1" type="slide" axis="0 1 0" range="0 0.04" damping="0.3" stiffness="10" springref="0.04" armature="1.0" solreflimit="0.002 1"/>
                           <inertial pos="-0.001240 0.033460 0.093270" mass="0.01007" fullinertia="3.91144e-06 4.25348e-06 1.18343e-06 -5e-09 1.729e-08 -3.4466e-07"/>
-                          <geom mesh="custom_finger_1" material="black" class="visual" pos="-0.00135 0.00000 0.00000"/>
-                          <geom name="leftfinger_tongue" type="box" material="gray" class="visual" pos="0 0.0345 0.070" size="0.0105 0.0035 0.010"/>
+                          <geom mesh="custom_finger_1_fin" material="black" class="visual" pos="-0.00135 0.00000 0.00000"/>
+                          <geom mesh="custom_finger_1_bracket" material="white" class="visual" pos="-0.00135 0.00000 0.00000"/>
+                          <geom mesh="custom_finger_1_screws" material="metal" class="visual" pos="-0.00135 0.00000 0.00000"/>
+                          <geom name="leftfinger_tongue" type="box" material="white" class="visual" pos="0 0.0345 0.070" size="0.0105 0.0035 0.010"/>
                           <geom name="leftfinger_base" class="collision" type="box" pos="-0.00135 0.03550 0.09010" size="0.0175 0.0110 0.0249"/>
                           <geom name="leftfinger_tip" class="collision" type="box" pos="-0.00135 0.02725 0.13010" size="0.0119 0.00375 0.0151"/>
                           <geom name="leftfinger_pad0" class="collision" type="sphere" size="0.002" condim="4" friction="1 0.02 0.0001" solref="0.005 1" solimp="0.95 0.99 0.001" solmix="1000" pos="-0.00335 0.02350 0.10402"/>
@@ -208,8 +215,10 @@
                         <body name="rightfinger" gravcomp="1" pos="0 0.0215 0">
                           <joint name="fr3_finger_joint2" type="slide" axis="0 -1 0" range="0 0.04" damping="0.3" stiffness="10" springref="0.04" armature="1.0" solreflimit="0.002 1"/>
                           <inertial pos="0.000080 -0.033460 0.093270" mass="0.01007" fullinertia="3.91144e-06 4.25348e-06 1.18343e-06 -5e-09 -1.729e-08 3.4466e-07"/>
-                          <geom mesh="custom_finger_2" material="black" class="visual" pos="-0.00135 -0.00000 0.00000"/>
-                          <geom name="rightfinger_tongue" type="box" material="gray" class="visual" pos="0 -0.0345 0.070" size="0.0105 0.0035 0.010"/>
+                          <geom mesh="custom_finger_2_fin" material="black" class="visual" pos="-0.00135 -0.00000 0.00000"/>
+                          <geom mesh="custom_finger_2_bracket" material="white" class="visual" pos="-0.00135 -0.00000 0.00000"/>
+                          <geom mesh="custom_finger_2_screws" material="metal" class="visual" pos="-0.00135 -0.00000 0.00000"/>
+                          <geom name="rightfinger_tongue" type="box" material="white" class="visual" pos="0 -0.0345 0.070" size="0.0105 0.0035 0.010"/>
                           <geom name="rightfinger_base" class="collision" type="box" pos="-0.00135 -0.03550 0.09010" size="0.0175 0.0110 0.0249"/>
                           <geom name="rightfinger_tip" class="collision" type="box" pos="-0.00135 -0.02725 0.13010" size="0.0119 0.00375 0.0151"/>
                           <geom name="rightfinger_pad0" class="collision" type="sphere" size="0.002" condim="4" friction="1 0.02 0.0001" solref="0.005 1" solimp="0.95 0.99 0.001" solmix="1000" pos="-0.00335 -0.02350 0.10402"/>

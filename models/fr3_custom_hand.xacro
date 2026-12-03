@@ -15,8 +15,8 @@
     <link name="${arm_id}_hand">
       <visual><geometry><mesh filename="package://franka_description/meshes/robot_ee/franka_hand_white/visual/hand.dae"/></geometry></visual>
       <collision><geometry><mesh filename="package://franka_description/meshes/robot_ee/franka_hand_white/collision/hand.stl"/></geometry></collision>
-      <visual><origin xyz="0.0 0.0 -0.003" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_camera_holder.stl"/></geometry><material name="fr3_pla_black"><color rgba="0.12 0.12 0.12 1"/></material></visual>
-      <visual><origin xyz="0.0 0.0 -0.003" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_d405_camera.stl"/></geometry><material name="fr3_d405_body"><color rgba="0.25 0.27 0.30 1"/></material></visual>
+      <visual><origin xyz="0.0 0.0 -0.003" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_camera_holder.dae"/></geometry><material name="fr3_pla_black"><color rgba="0.12 0.12 0.12 1"/></material></visual>
+      <visual><origin xyz="0.0 0.0 -0.003" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_d405_camera.dae"/></geometry><material name="fr3_d405_body"><color rgba="0.95 0.95 0.95 1"/></material></visual>
       <inertial><origin xyz="-0.0016983 -0.0068300 0.0268895" rpy="0 0 0"/><mass value="0.756620"/><inertia ixx="0.001438352" ixy="-0.0007774286" ixz="-2.052802e-05" iyy="0.00182632" iyz="1.6166e-05" izz="0.001756507"/></inertial>
     </link>
     <link name="${arm_id}_hand_tcp"/>
@@ -33,9 +33,11 @@
       <origin xyz="0.0485 0.0 0.0584" rpy="0.0 2.530727 0.0"/>
     </joint>
     <link name="${arm_id}_leftfinger">
-      <visual><origin xyz="-0.00135 0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_1.stl"/></geometry><material name="fr3_finray"><color rgba="0.18 0.18 0.20 1"/></material></visual>
+      <visual><origin xyz="-0.00135 0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_1_fin.dae"/></geometry><material name="fr3_finray"><color rgba="0.18 0.18 0.20 1"/></material></visual>
+      <visual><origin xyz="-0.00135 0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_1_bracket.dae"/></geometry><material name="fr3_bracket_white"><color rgba="0.95 0.95 0.95 1"/></material></visual>
+      <visual><origin xyz="-0.00135 0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_1_screws.dae"/></geometry><material name="fr3_screw_metal"><color rgba="0.6 0.6 0.62 1"/></material></visual>
       <collision><origin xyz="-0.00135 0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_1.stl"/></geometry></collision>
-      <visual><origin xyz="0.0 0.0345 0.07" rpy="0 0 0"/><geometry><box size="0.021 0.007 0.02"/></geometry><material name="fr3_carriage"><color rgba="0.62 0.62 0.64 1"/></material></visual>
+      <visual><origin xyz="0.0 0.0345 0.07" rpy="0 0 0"/><geometry><box size="0.021 0.007 0.02"/></geometry><material name="fr3_carriage"><color rgba="0.95 0.95 0.95 1"/></material></visual>
       <inertial><origin xyz="-0.001240 0.033460 0.093270" rpy="0 0 0"/><mass value="0.01007"/><inertia ixx="3.91144e-06" ixy="-5e-09" ixz="1.729e-08" iyy="4.25348e-06" iyz="-3.4466e-07" izz="1.18343e-06"/></inertial>
     </link>
     <joint name="${arm_id}_finger_joint1" type="prismatic">
@@ -46,7 +48,9 @@
       <limit effort="100" lower="0.0" upper="0.04" velocity="0.2"/>
     </joint>
     <link name="${arm_id}_rightfinger">
-      <visual><origin xyz="-0.00135 -0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_2.stl"/></geometry><material name="fr3_finray"/></visual>
+      <visual><origin xyz="-0.00135 -0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_2_fin.dae"/></geometry><material name="fr3_finray"/></visual>
+      <visual><origin xyz="-0.00135 -0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_2_bracket.dae"/></geometry><material name="fr3_bracket_white"/></visual>
+      <visual><origin xyz="-0.00135 -0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_2_screws.dae"/></geometry><material name="fr3_screw_metal"/></visual>
       <collision><origin xyz="-0.00135 -0.0 0.0" rpy="0 0 0"/><geometry><mesh filename="${custom_hand_assets}/custom_finger_2.stl"/></geometry></collision>
       <visual><origin xyz="0.0 -0.0345 0.07" rpy="0 0 0"/><geometry><box size="0.021 0.007 0.02"/></geometry><material name="fr3_carriage"/></visual>
       <inertial><origin xyz="0.000080 -0.033460 0.093270" rpy="0 0 0"/><mass value="0.01007"/><inertia ixx="3.91144e-06" ixy="-5e-09" ixz="-1.729e-08" iyy="4.25348e-06" iyz="3.4466e-07" izz="1.18343e-06"/></inertial>

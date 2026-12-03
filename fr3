@@ -188,7 +188,7 @@ case "$cmd" in
     docker compose -p asu-fr3-tools run --rm --no-deps -T stack python3 -m asu_fr3_bringup.export_urdf "$@"
     # the custom gripper's meshes (FR3_CUSTOM_HAND=1) are file:// paths inside the container: make them relative and copy them next to the URDF (default output only)
     if [ -f data/urdf/fr3.urdf ] && grep -q "file:///tmp/asu_fr3_effective/models/assets/" data/urdf/fr3.urdf; then
-      mkdir -p data/urdf/assets && cp models/assets/custom_*.stl data/urdf/assets/ && sed -i "s#file:///tmp/asu_fr3_effective/models/assets/#assets/#g" data/urdf/fr3.urdf
+      mkdir -p data/urdf/assets && cp models/assets/custom_*.stl models/assets/custom_*.dae data/urdf/assets/ && sed -i "s#file:///tmp/asu_fr3_effective/models/assets/#assets/#g" data/urdf/fr3.urdf
       echo "[fr3] custom gripper meshes copied to data/urdf/assets (paths relative)"
     fi
     ;;

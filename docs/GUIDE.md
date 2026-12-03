@@ -688,6 +688,7 @@ Not set in the files, so the controller's built-in values apply (from reading th
 | Model | Scene | What it is | Used for |
 |---|---|---|---|
 | **v8f** | `scene_fric_gravcomp_v8f.xml` | **the sim default since 2026-12-01.** v8's arm with the fingers, pads and working gripper (physics every 1 ms, command delay 2 steps = 2 ms). Scores like v8 against the real runs. Contacts: `impratio` 100, so a gripped object creeps at most about 0.1 mm/s below the grip limit and slips at about 41 N (without `noslip`, which the arm's creeping friction needs) | **the default** (`./fr3 up mujoco`), grasping, the play scene |
+| **v9f** | `scene_fric_gravcomp_v9f.xml` | v8f with the **custom fin-ray gripper** (TPU fingers on the Franka Hand, camera holder, RealSense D405) instead of the stock fingers: the arm is v8f's, the hand, its masses, contacts and TCP are the new gripper's. RViz draws the new gripper too. See "The custom fin-ray gripper" below | the custom gripper: `FR3_SCENE=scene_fric_gravcomp_v9f.xml ./fr3 up mujoco` |
 | v8 | `scene_fric_gravcomp_v8.xml` | the arm of v8f without fingers (2 ms step): v7 with the friction, rotor inertia and damping of all seven joints fitted to the real arm's recorded runs (CMA-ES on an offline replay of the stack); friction that creeps near standstill like the real joints (no `noslip`, `solreffriction` 0.01, `solimpfriction` 0.999). 196 of 261 checks against the real runs (v4 190) | arm-only runs, comparisons |
 | v7 | `scene_fric_gravcomp_v7.xml` | v6 with the creeping friction | comparisons |
 | v6 | `scene_fric_gravcomp_v6.xml` | v4 with the friction of joints 1 to 5 from the 2026-11-29 very slow ramps | comparisons |
@@ -706,6 +707,34 @@ v8f's (and v8's) joint values (v4 in brackets):
 | `damping` [N m s/rad] | 0.64 (4.7) | 1.52 (0.003) | 3.10 (0.003) | 2.79 (5.0) | 1.40 (0.003) | 0.25 (0.003) | 0.14 (0.003) |
 | `armature` [kg m²] | 0.152 (0.22) | 0.69 (0.45) | 0.264 (0.35) | 0.397 (0.24) | 0.088 (0.06) | 0.082 (0.06) | 0.053 (0.06) |
 | torque limit [N m] | 87 | 87 | 87 | 87 | 12 | 12 | 12 |
+
+**The custom fin-ray gripper (v9f).** Two settings follow the gripper, and `./fr3` sets both by itself for a v9f scene:
+
+| Setting | Stock hand | Custom gripper | What it changes |
+|---|---|---|---|
+| `FR3_CUSTOM_HAND` | `0` | `1` | the robot description: the fin-ray fingers, the carriage tongues they bolt onto, the camera holder and the D405 (with its optical frame `fr3_d405_optical_frame`) instead of the stock fingers. RViz, `./fr3 urdf` and the controllers' model use it |
+| `FR3_TCP_XYZ` | `0 0 0.1034` | `-0.00135 0 0.12012` | the TCP `fr3_hand_tcp` in the hand frame (m): the frame the Cartesian controller, the safety gate and every script move. For the fin-rays: centred between the pads, 16.7 mm further out than the stock TCP |
+
+```bash
+FR3_SCENE=scene_fric_gravcomp_v9f.xml ./fr3 up mujoco --rviz                     # sim: both set automatically
+FR3_CUSTOM_HAND=1 FR3_TCP_XYZ="-0.00135 0 0.12012" ./fr3 up real                 # real arm: set BOTH by hand
+```
+
+On the **real arm**, Desk must know the new end effector too: the robot compensates the hand's gravity with Desk's numbers, not with ours. In Desk, Settings > End Effector, a custom end effector (or the Franka Hand preset edited) with:
+
+| Field | Value |
+|---|---|
+| Mass | 0.777 kg |
+| Centre of mass (flange frame) | x -0.0059, y -0.0035, z 0.0286 m |
+| Inertia about the centre of mass (flange frame) | Ixx 0.00095, Iyy 0.00251, Izz 0.00176, Ixy 0.00019, Ixz -0.00001, Iyz 0.00002 kg m² |
+| Flange to TCP ("F_T_EE") | translation x -0.00095, y 0.00095, z 0.12012 m; rotation as the Franka Hand preset (-45 deg about z). The stock hand's preset is 0, 0, 0.1034 m: the fin-ray TCP is 16.7 mm further out and centred between the pads |
+
+The masses come from the gripper team's CAD (fingers 10 g each, holder 27 g, D405 58 g on the Franka Hand); weigh the real assembly if you can and
+correct the mass. Desk's TCP is for Desk's own displays and the robot's Cartesian frame (the external wrench in the stiffness frame); our controllers use `FR3_TCP_XYZ`, so keep the two the same.
+
+Notes: the fin-ray tips are 25 mm beyond the TCP (the stock tips 9 mm), so leave more room above a surface (a fast 8.5 cm drop to 3.5 cm above a
+table undershoots by 10 mm and touches it with the tips). The gripper's widths are as the stock hand's (0 closed to 0.08 m open). The camera holder
+and the fingers were placed against photos of the real gripper (the gripper team's URDF had them a few mm off).
 
 Two switches in the model file's `<custom>` block, read by the simulator: `link_side_torque` (1 = report the torque after the gearbox: motor torque minus friction, damping and rotor inertia) and `command_delay_steps` (N = each torque command acts N physics steps late: v4 1 step of 2 ms, v5 2 steps of 1 ms). The solver setting `noslip_iterations="5"` keeps the arm from creeping under friction; the integrator is `implicitfast`. The gravcomp scenes add `gravcomp="1"` on every body and `actuatorgravcomp="true"` on the joints. The home pose (`READY_Q`) is 0, -45°, 0, -135°, 0, 90°, 45°; the test position `READY_POS` is `0.40 0 0.45` m. The friction numbers are tuned for MuJoCo's soft friction constraint; do not copy them to another simulator as measured values.
 
