@@ -21,10 +21,12 @@
     >
   <!-- FR3_CUSTOM_HAND=1 (./fr3 sets it for v9f scenes): the custom fin-ray gripper (fr3_custom_hand.xacro) instead of the stock hand -->
   <xacro:property name="custom_hand" value="$(optenv FR3_CUSTOM_HAND 0)" />
+  <!-- FR3_ARMATURE_INERTIALS (default 1, 0 = stock inertials): the fitted rotor inertia of each joint added to its link's inertia (models/fr3_inertials_armature.yaml), so the controller's mass model (OSC) matches the simulated joints -->
+  <xacro:property name="armature_inertials" value="$(optenv FR3_ARMATURE_INERTIALS 1)" />
   <xacro:property name="arm_prefix_modified" value="${'' if arm_prefix == '' else arm_prefix + '_'}" />
   <xacro:franka_robot arm_id="${arm_id}"
                       joint_limits="${xacro.load_yaml('$(find franka_description)/robots/fr3/joint_limits.yaml')}"
-                      inertials="${xacro.load_yaml('$(find franka_description)/robots/fr3/inertials.yaml')}"
+                      inertials="${xacro.load_yaml('$(arg mujoco_model)'.rsplit('/', 1)[0] + '/fr3_inertials_armature.yaml') if str(armature_inertials) == '1' else xacro.load_yaml('$(find franka_description)/robots/fr3/inertials.yaml')}"
                       kinematics="${xacro.load_yaml('$(find franka_description)/robots/fr3/kinematics.yaml')}"
                       dynamics="${xacro.load_yaml('$(find franka_description)/robots/fr3/dynamics.yaml')}"
                       gazebo="${gazebo}"

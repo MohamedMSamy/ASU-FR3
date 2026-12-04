@@ -608,6 +608,28 @@ Commands:
 
 RViz (`--rviz`) draws the workspace as a wireframe, green, red while TRIPPED, with the raw target (red axes) and the safe target the controller follows (green axes). It also TRIPS when the external force at the hand (Franka's estimate; in the sim the same topic filled from MuJoCo's contacts, 30 ms filter) passes 15 N on any axis or a joint's external torque passes 15 N m (`GATE["force_trip"]`, `ext_torque_trip`; never above 20, the real arm's own collision reflex, so the gate stops first; then the target jumps to where the hand is, so it stops pushing). Lower it for a run: `./fr3 ros2 param set /safety_gate force_trip 10`; in the sim a first touch at 2 cm/s already reads about 12 N. A trip holds the arm, sets the stiffness to 300/15 and cancels trajectory goals; `./fr3 gate [mode] reset` clears it once the cause is gone. `./fr3 gate [mode] status` prints the state and counters; every event goes to `data/logs/gate_<mode>_<time>.csv`. Limits can be tightened live (`./fr3 ros2 param set /safety_gate joint_speed_fraction 0.5`), never loosened. If the gate is not running, nothing reaches the controllers: the arm holds. Delay it adds (sim, measured 2026-11-28): Cartesian targets 5 ms (it sends at 100 Hz), joint targets under 1 ms, trajectory goals about 1 to 5 ms before the start (the path check).
 
+**Hold integrator and OSC (tested in the sim only, 2026-12-04; never on the real arm).**
+
+*Hold integrator, in the gate, OFF by default.* At standstill the hand settles short of the target by joint friction divided by the stiffness (4.5 mm at 900 N/m on the real arm, 17 mm at 300). While the target stands still the gate can integrate that error and send `target + correction`, so the spring force grows until the friction gives way:
+
+```bash
+./fr3 ros2 mujoco param set /safety_gate hold_ki 0.5      # on, in 1/s (0 = off; real arm: use `real` instead of `mujoco`)
+./fr3 ros2 mujoco param set /safety_gate hold_ki 0.0      # off again
+./fr3 gate mujoco status                                  # `hold_i_mm` shows the correction while it is on
+```
+The gain is capped at 2.0 (`GATE["hold_ki_max"]` in `config/lab_config.py`, a larger value is refused). It integrates only while the target has stood still for 0.3 s and the hand is within 30 mm of it; the correction is limited to 10 mm per axis (`hold_imax`), errors under 0.05 mm are ignored, a target that moves more than 2 mm resets it, and the result stays inside the workspace and the lead limit. It needs a target that is published continuously (a script, VR or the dead-band tests do; after a script exits the gate holds the last target and the integrator stops). **It corrects position only; an orientation version exists (`hold_ki_rot`, same cap 2.0, off by default, correction limited to 2.9 degrees, `hold_i_deg` in the status) but is not tested yet.** Sim result (v8f, hold error against the target): 900 N/m 5.9 -> 0.15 mm, 600 N/m 8.8 -> 0.16 mm within 8 s with Ki 0.5 (Ki 1.0 is faster with more early overshoot); at 300 N/m the correction cap limits it (17 -> 3 to 5 mm).
+
+*OSC (operational-space control).* The controller's mass-normalised mode (`use_operational_space`), off in every shipped config. Switch it on and off live, or start the stack with it on:
+```bash
+./fr3 ros2 mujoco param set /cartesian_impedance_controller use_operational_space true     # false = back to the default
+CONTROLLERS_FILE=controllers_osc_test.yaml ./fr3 up mujoco                                  # or start the stack with it on
+```
+In OSC the gains act on the operational-space mass, so the same numbers are NOT the same stiffness. In the simulation (v8f, same gain numbers) it is stable at 300/15, 600/20 and 900/30, holds position better (hold error 17.1 -> 3.4 mm at 300 N/m, 5.9 -> 1.5 mm at 900 N/m) and tracks paths better (circle rms 19.5 -> 7.9 mm); with the hold integrator on top the hold error is about 0.1 mm. Its limits:
+- **Orientation holds are weaker than without OSC.** The controller clamps `k_rot` at `variable_max_stiffness.rotational` (60; the parameter's own bound is 100, and the log prints "clamping" when you ask for more), and in OSC the yaw stiffness is `k_rot` times the yaw mass (about 0.055 kg m^2), so the most you can get is about 5.5 N m/rad. At 900 N/m the hold orientation error is 4.5 degrees at `k_rot` 100, against 1.6 degrees for the standard controller at `k_rot` 30. Do not use OSC where a held orientation matters (for example a spiral search).
+- **It needs the rotor inertia in the controller's model.** The controller builds its model from the URDF, which has none; with the stock inertials the yaw loop does not respond at all. The rotor inertia of each joint is therefore added to its link's inertia by default (`models/fr3_inertials_armature.yaml`; `FR3_ARMATURE_INERTIALS=0` turns it off). It does not change the standard controller's behaviour.
+- While OSC is on, the gate checks the stiffness against its own ceiling row (`STIFFNESS_CEILING["osc"]`: 900 N/m and 100 N m/rad) and `./fr3 setk` follows it.
+- It has not been tried on the real arm.
+
 **Live monitor** `./fr3 monitor [mode] [--once]`: a terminal dashboard of the safety gate's state, the target the controller follows, the spring force and torque, joint torques and speeds, and who publishes the targets. Run it in a second terminal.
 
 **VR teleop** (Quest 2): `./fr3 vr [mode] [--pos S] [--rot S] [--ip IP] [--port P] [--unclamped]`. The headset app comes from the official store; this only starts the receiving side inside the stack. **By default every target is clamped to the workspace** (`config/lab_config.py`, sim and real alike; the safety gate clamps it again). While a VR node publishes, the stiffness ceiling is 900/30: the gate trips above `k_rot` 30. The start line prints `handler=vr_teleop_clamped.py` and that the target is clamped.
@@ -692,12 +714,12 @@ Not set in the files, so the controller's built-in values apply (from reading th
 | v8 | `scene_fric_gravcomp_v8.xml` | the arm of v8f without fingers (2 ms step): v7 with the friction, rotor inertia and damping of all seven joints fitted to the real arm's recorded runs (CMA-ES on an offline replay of the stack); friction that creeps near standstill like the real joints (no `noslip`, `solreffriction` 0.01, `solimpfriction` 0.999). 196 of 261 checks against the real runs (v4 190) | arm-only runs, comparisons |
 | v7 | `scene_fric_gravcomp_v7.xml` | v6 with the creeping friction | comparisons |
 | v6 | `scene_fric_gravcomp_v6.xml` | v4 with the friction of joints 1 to 5 from the 2026-11-29 very slow ramps | comparisons |
-| v4 | `scene_fric_gravcomp_v4.xml` | the most realistic arm: joints 1 and 4 fitted to the real sine sweeps (friction, damping, rotor inertia), the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (with it the sim shows the real wrist chatter at `k_rot` 60). Physics every 2 ms. Hand welded open, no fingers | the previous default; sim default** |
+| v4 | `scene_fric_gravcomp_v4.xml` | the most realistic arm: joints 1 and 4 fitted to the real sine sweeps (friction, damping, rotor inertia), the hand's mass and inertia from Desk, the joint torque read after the gearbox like the real sensor, and a 2 ms torque-command delay (with it the sim shows the real wrist chatter at `k_rot` 60). Physics every 2 ms. Hand welded open, no fingers | the previous default |
 | v5 | `scene_fric_gravcomp_v5.xml` | v4's arm with fingers and pads and a working gripper; physics every 1 ms, so the delay is 2 steps. Same as v4 on the replayed 5-min VR session; it does not show the wrist chatter at `k_rot` 60, so it is not the default yet | grasping: the play scene, `./fr3 gripper mujoco` |
 | v3 | `scene_fric_gravcomp_v3.xml` | v5 without the torque reading and the delay (the first model with fingers) | comparisons only |
 | v1 | `scene_fric_gravcomp_v1.xml`, `scene_fric_gravity_v1.xml`, `scene_fric_v1.xml` | the first friction-tuned arm (one friction level, 2.3 x the real sliding friction) | the Isaac stand-in (`scene_fric_gravity_v1.xml`), old comparisons |
 
-`scene_play.xml` is written by `tools/sim_scene.py` (v8f with a table and objects, section 4). Old experiment models are in `archive/models_old/`.
+`scene_play.xml` is written by `tools/sim_scene.py` (v8f with a table and objects, section 4).
 
 v8f's (and v8's) joint values (v4 in brackets):
 
@@ -713,6 +735,7 @@ v8f's (and v8's) joint values (v4 in brackets):
 | Setting | Stock hand | Custom gripper | What it changes |
 |---|---|---|---|
 | `FR3_CUSTOM_HAND` | `0` | `1` | the robot description: the fin-ray fingers, the carriage tongues they bolt onto, the camera holder and the D405 (with its optical frame `fr3_d405_optical_frame`) instead of the stock fingers. RViz, `./fr3 urdf` and the controllers' model use it |
+| `FR3_ARMATURE_INERTIALS` | `1` | `0` | adds the fitted rotor inertia of each joint to its link in the controller's mass model (`models/fr3_inertials_armature.yaml`). No effect on the standard controller; the operational-space mode needs it. `0` = stock franka_description inertials |
 | `FR3_TCP_XYZ` | `0 0 0.1034` | `-0.00135 0 0.12012` | the TCP `fr3_hand_tcp` in the hand frame (m): the frame the Cartesian controller, the safety gate and every script move. For the fin-rays: centred between the pads, 16.7 mm further out than the stock TCP |
 
 ```bash

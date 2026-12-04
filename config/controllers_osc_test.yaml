@@ -1,0 +1,214 @@
+/**:
+  controller_manager:
+    ros__parameters:
+      update_rate: 1000  # Hz
+      enable_overrun: true
+
+      joint_trajectory_controller:
+        type: joint_trajectory_controller/JointTrajectoryController
+
+      joint_state_broadcaster:
+        type: joint_state_broadcaster/JointStateBroadcaster
+
+      twist_broadcaster:
+        type: crisp_controllers/TwistBroadcaster
+
+      pose_broadcaster:
+        type: crisp_controllers/PoseBroadcaster
+
+      gravity_compensation:
+        type: crisp_controllers/CartesianController
+
+      cartesian_impedance_controller:
+        type: crisp_controllers/CartesianController
+
+      joint_impedance_controller:
+        type: crisp_controllers/CartesianController
+
+      # read-only: the robot state of libfranka, with the arm's own estimate of the external joint torques and of the wrench at the
+      # hand (fr3/robot_state). Real arm: franka_hardware; MuJoCo: the plugin fills the same interface from the contacts. Not in isaac mode.
+      franka_robot_state_broadcaster:
+        type: franka_robot_state_broadcaster/FrankaRobotStateBroadcaster
+
+  joint_trajectory_controller:
+    ros__parameters:
+      command_interfaces:
+        - effort
+      state_interfaces:
+        - position
+        - velocity
+      joints:
+        - fr3_joint1
+        - fr3_joint2
+        - fr3_joint3
+        - fr3_joint4
+        - fr3_joint5
+        - fr3_joint6
+        - fr3_joint7
+      gains:
+        fr3_joint1: { p: 600., d: 30., i: 0., i_clamp: 1. }
+        fr3_joint2: { p: 600., d: 30., i: 0., i_clamp: 1. }
+        fr3_joint3: { p: 600., d: 30., i: 0., i_clamp: 1. }
+        fr3_joint4: { p: 600., d: 30., i: 0., i_clamp: 1. }
+        fr3_joint5: { p: 250., d: 10., i: 0., i_clamp: 1. }
+        fr3_joint6: { p: 150., d: 10., i: 0., i_clamp: 1. }
+        fr3_joint7: { p: 50., d: 5., i: 0., i_clamp: 1. }
+
+  joint_state_broadcaster:
+    ros__parameters:
+      use_local_topics: False
+
+  twist_broadcaster:
+    ros__parameters:
+      joints:
+        - fr3_joint1
+        - fr3_joint2
+        - fr3_joint3
+        - fr3_joint4
+        - fr3_joint5
+        - fr3_joint6
+        - fr3_joint7
+
+      end_effector_frame: fr3_hand_tcp
+      base_frame: base
+
+  pose_broadcaster:
+    ros__parameters:
+      joints:
+        - fr3_joint1
+        - fr3_joint2
+        - fr3_joint3
+        - fr3_joint4
+        - fr3_joint5
+        - fr3_joint6
+        - fr3_joint7
+
+      end_effector_frame: fr3_hand_tcp
+      base_frame: base
+
+  gravity_compensation:
+    ros__parameters:
+      topics:   # through the safety gate like the other CRISP controllers (it holds the orientation of target_pose)
+        target_pose: target_pose_safe
+        target_joint: target_joint_safe
+      joints:
+        - fr3_joint1
+        - fr3_joint2
+        - fr3_joint3
+        - fr3_joint4
+        - fr3_joint5
+        - fr3_joint6
+        - fr3_joint7
+
+      end_effector_frame: fr3_hand_tcp
+      base_frame: base
+
+      task:
+        k_pos_x: 0.0
+        k_pos_y: 0.0
+        k_pos_z: 0.0
+        k_rot_x: 30.0
+        k_rot_y: 30.0
+        k_rot_z: 30.0
+
+      nullspace: 
+        stiffness: 0.0
+
+      use_friction: true
+      use_coriolis_compensation: true
+      use_local_jacobian: true
+
+  joint_impedance_controller:
+    ros__parameters:
+      topics:   # only the safety gate (tools/safety_gate.py) publishes here; tools publish target_pose / target_joint
+        target_pose: target_pose_safe
+        target_joint: target_joint_safe
+      joints:
+        - fr3_joint1
+        - fr3_joint2
+        - fr3_joint3
+        - fr3_joint4
+        - fr3_joint5
+        - fr3_joint6
+        - fr3_joint7
+
+      end_effector_frame: fr3_hand_tcp
+      base_frame: base
+
+      task:
+        k_pos_x: 0.0
+        k_pos_y: 0.0
+        k_pos_z: 0.0
+        k_rot_x: 0.0
+        k_rot_y: 0.0
+        k_rot_z: 0.0
+
+      max_delta_tau: 0.5
+
+      nullspace: 
+        stiffness: 5.0
+        projector_type: none  # no nullspace projection: the joint spring acts on the joints directly
+        damping: 0.5
+        max_tau: 5.0
+        regularization: 1.0e-06
+        weights:
+          fr3_joint1.value: 150.0
+          fr3_joint2.value: 150.0
+          fr3_joint3.value: 150.0
+          fr3_joint4.value: 150.0
+          fr3_joint5.value: 50.0
+          fr3_joint6.value: 30.0
+          fr3_joint7.value: 10.0
+
+      use_friction: true
+      use_coriolis_compensation: true
+      use_local_jacobian: true
+      limit_error: true
+      limit_torques: true
+
+
+  cartesian_impedance_controller:
+    ros__parameters:
+      topics:   # only the safety gate (tools/safety_gate.py) publishes here; tools publish target_pose / target_joint
+        target_pose: target_pose_safe
+        target_joint: target_joint_safe
+      joints:
+        - fr3_joint1
+        - fr3_joint2
+        - fr3_joint3
+        - fr3_joint4
+        - fr3_joint5
+        - fr3_joint6
+        - fr3_joint7
+
+      end_effector_frame: fr3_hand_tcp
+      base_frame: base
+
+      filter:
+        q: 0.5
+        dq: 0.5
+        output_torque: 0.5
+
+      task:
+        k_pos_x: 900.0
+        k_pos_y: 900.0
+        k_pos_z: 900.0
+        k_rot_x: 30.0
+        k_rot_y: 30.0
+        k_rot_z: 30.0
+
+      nullspace: 
+        stiffness: 2.0
+
+      use_friction: true
+      use_coriolis_compensation: true
+      use_operational_space: true
+      use_local_jacobian: true
+
+  franka_robot_state_broadcaster:   # topics under /franka_robot_state_broadcaster/: external_joint_torques (JointState, effort),
+    ros__parameters:                 # external_wrench_in_base_frame, external_wrench_in_stiffness_frame (WrenchStamped), robot_state, ...
+      arm_id: fr3
+      # Franka's documented work-around: at 1 kHz the realtime publisher's lock is sometimes busy; by default the broadcaster then
+      # returns an error and the controller manager deactivates it. Skip that cycle instead, without a log line each time.
+      lock_update_success: true
+      lock_log_error: false

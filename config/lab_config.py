@@ -165,7 +165,10 @@ if _bad:
 # under VR drove the wrist into the real arm's velocity reflex), scripts at most 60. `./fr3 setk` refuses above the "scripts" row;
 # the safety gate trips if a VR publisher is live with k_rot above the "vr" row. Raise only here (recorded in git and every log JSON).
 # ----------------------------------------------------------------------------
-STIFFNESS_CEILING = dict(scripts=(900.0, 60.0), vr=(900.0, 30.0))
+# osc: the row the gate uses while the controller runs in OSC mode (use_operational_space true). There the gains act on the operational-space mass, and the
+# rotational mass is small, so a held orientation needs a large k_rot, but the controller itself clamps k_rot at variable_max_stiffness.rotational
+# (default 60, the parameter's own bound is 100): 100 is the most that can be asked for.
+STIFFNESS_CEILING = dict(scripts=(900.0, 60.0), vr=(900.0, 30.0), osc=(900.0, 100.0))
 
 # ----------------------------------------------------------------------------
 # SAFETY GATE (tools/safety_gate.py; archive/docs/SAFETY_GATE.md). The controllers listen on target_pose_safe / target_joint_safe;
@@ -194,6 +197,17 @@ GATE = dict(
     ext_torque_trip=15.0,    # N m: the same for the external torque estimate of any joint (below REFLEX_TORQUE)
     ext_filter_s=0.03,       # s: low-pass on both estimates before the trip test; the raw sim signal spikes for ~10 ms on any first
                              # contact. Franka filters its own estimate too (tau_ext_hat_filtered)
+    hold_ki_rot_max=2.0,     # 1/s: the same for the orientation integrator (the gate's ROS parameter hold_ki_rot, default 0 = off)
+    hold_amax=0.05,          # rad: the most the orientation integrator may turn the target, about each axis (2.9 degrees)
+    hold_adead=3e-4,         # rad: no integration of orientation errors below this (0.017 degrees)
+    hold_aemax=0.3,          # rad: the orientation integrator runs only while the hand is closer than this to the target orientation
+    hold_move_tol_rot=0.01,  # rad: a target orientation that turns more than this resets the orientation integrator
+    hold_ki_max=2.0,         # 1/s: the largest hold-integrator gain that can be set (the gate's ROS parameter hold_ki, 0 = off, default off)
+    hold_imax=0.01,          # m: the most the integrator may shift the target, per axis
+    hold_wait=0.3,           # s: the target must have stood still this long before the integrator runs
+    hold_emax=0.03,          # m: the integrator runs only while the hand is closer than this to the target (a hold, not a move)
+    hold_deadband=5e-5,      # m: no integration of errors below this (stick-slip hunting)
+    hold_move_tol=0.002,     # m: a target that moves more than this resets the integrator
     pose_max_age=0.10,       # s: no fresh measured pose -> HOLD (nothing new forwarded)
     safe_stiffness=(300.0, 15.0),  # set on every TRIP (calms an oscillating controller)
     vr_node_pattern="vr",    # a publisher whose node name contains this is treated as VR (ceiling "vr")
@@ -295,8 +309,9 @@ def _check_limits():
             if not lim[k] > 0.0:
                 bad.append(f"LIMITS['{name}']: {k} {lim[k]} must be > 0")
     for row, (kp, kr) in STIFFNESS_CEILING.items():
-        if not (0.0 < kp <= 900.0 and 0.0 < kr <= 60.0):
-            bad.append(f"STIFFNESS_CEILING['{row}'] {kp}/{kr} must be > 0 and <= 900/60 (the controller clamps there anyway)")
+        kr_max = 100.0 if row == "osc" else 60.0     # the controller clamps k_rot at variable_max_stiffness.rotational (default 60, parameter bound 100)
+        if not (0.0 < kp <= 900.0 and 0.0 < kr <= kr_max):
+            bad.append(f"STIFFNESS_CEILING['{row}'] {kp}/{kr} must be > 0 and <= 900/{kr_max:g}")
     if STIFFNESS_CEILING["vr"][1] > STIFFNESS_CEILING["scripts"][1]:
         bad.append("STIFFNESS_CEILING: the VR rotation ceiling must not be above the scripts' one")
     for k, v in GATE.items():

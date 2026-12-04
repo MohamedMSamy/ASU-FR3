@@ -78,10 +78,18 @@ from geometry_msgs.msg import Point  # noqa: E402
 from std_srvs.srv import Trigger  # noqa: E402
 
 G = dict(C.GATE)      # live copy: TIGHTER values may be set with ros2 param set /safety_gate <name> <value> (never looser than lab_config)
+# Hold integrator (2026-12-04, OFF by default): at standstill the hand settles short of the target by (joint friction / stiffness), 4.5 mm at 900 N/m on the
+# real arm. While the target stands still the gate integrates that error and sends target + I, so the spring force grows until the friction breaks away.
+# ros2 param set /safety_gate hold_ki 0.5 (1/s) switches it on; 0 = off. Bounded: |I| <= hold_imax per axis, integrates only inside the hold regime
+# (target still for hold_wait, error < hold_emax), reset whenever the target moves more than hold_move_tol, the result stays inside the workspace and the
+# lead limit. Position only. G["hold_*"] below are the defaults; the caps live in lab_config.GATE (hold_ki_max, hold_imax).
+G["hold_ki"] = 0.0
+G["hold_ki_rot"] = 0.0          # the same for the orientation (rotation vector of the error, world frame); hold_amax / hold_adead / hold_aemax / hold_move_tol_rot in lab_config.GATE
 TUNABLE = ("max_lead_pos", "max_lead_rot", "max_lin_speed", "max_ang_speed", "max_lin_decel", "max_joint_lead", "joint_speed_fraction",
            "force_trip", "ext_torque_trip")      # ROS parameters of the gate: can be LOWERED at run time, never raised above lab_config
 CTRL = "/" + C.CARTESIAN_CONTROLLER
 K_NAMES = [f"task.k_pos_{a}" for a in "xyz"] + [f"task.k_rot_{a}" for a in "xyz"]
+OSC_NAME = "use_operational_space"
 JN = C.JOINT_NAMES
 JTC = "joint_trajectory_controller"
 CRISP = (C.CARTESIAN_CONTROLLER, C.JOINT_CONTROLLER, "gravity_compensation")   # the controllers that read the *_safe topics
@@ -180,6 +188,12 @@ class Gate(Node):
         self.create_service(Trigger, "safety_gate/reset", self.on_reset)
         for k in TUNABLE:
             self.declare_parameter(k, float(G[k]))
+        self.declare_parameter("hold_ki", 0.0)
+        self.declare_parameter("hold_ki_rot", 0.0)
+        self.hold_i, self.hold_ref, self.hold_t0 = np.zeros(3), None, None
+        self.hold_ir, self.hold_rref, self.hold_rt0 = np.zeros(3), None, None
+        self.k_row = "scripts"
+        self.osc = False
         self.add_on_set_parameters_callback(self.on_params)
         self.get_cli = self.create_client(GetParameters, CTRL + "/get_parameters")
         self.set_cli = self.create_client(SetParameters, CTRL + "/set_parameters")
@@ -252,6 +266,11 @@ class Gate(Node):
     def on_params(self, params):
         from rcl_interfaces.msg import SetParametersResult
         for p in params:
+            if p.name in ("hold_ki", "hold_ki_rot"):
+                cap = C.GATE["hold_ki_max"] if p.name == "hold_ki" else C.GATE["hold_ki_rot_max"]
+                if not (0.0 <= float(p.value) <= cap + 1e-12):
+                    return SetParametersResult(successful=False, reason=f"{p.name} must be in [0, {cap}] (lab_config.GATE)")
+                continue
             if p.name not in TUNABLE:
                 continue
             v = float(p.value)
@@ -259,7 +278,12 @@ class Gate(Node):
                 self.event("param", f"{p.name} {v} refused: only tighter than lab_config ({C.GATE[p.name]}) is allowed live", force=True, level="warn")
                 return SetParametersResult(successful=False, reason=f"only 0 < value <= {C.GATE[p.name]} (lab_config.GATE)")
         for p in params:
-            if p.name in TUNABLE:
+            if p.name in ("hold_ki", "hold_ki_rot"):
+                G[p.name] = float(p.value)
+                if float(p.value) == 0.0:
+                    (self.hold_i if p.name == "hold_ki" else self.hold_ir)[:] = 0.0
+                self.event("param", f"{p.name} = {float(p.value)}", force=True, level="warn")
+            elif p.name in TUNABLE:
                 G[p.name] = float(p.value)
                 self.event("param", f"{p.name} = {float(p.value)}", force=True, level="warn")
         return SetParametersResult(successful=True)
@@ -673,9 +697,58 @@ class Gate(Node):
                        f"{G['max_lead_pos'] * 1000:.0f} mm / {G['max_lead_rot']} rad", level="warn")
 
         self.out = (tgt, rot)
-        self.publish_pose(tgt, rot)
+        hp, hr = self.hold_offset(tgt, rot, now, dt)
+        self.publish_pose(hp, hr)
         self.count["forwarded"] += 1
         self.set_state("LIMITING" if limits else "PASS", ",".join(limits) if limits else "")
+
+    def hold_offset(self, tgt, rot, now, dt):
+        """(position, orientation) of the target + the integrated hold corrections (see the comment at G["hold_ki"]); the target itself when an
+        integrator is off or not in the hold regime. The orientation correction is Exp(I) * target, I the integrated rotation-vector error."""
+        pos = self._hold_pos(tgt, now, dt)
+        return pos, self._hold_rot(rot, now, dt)
+
+    def _hold_rot(self, rot, now, dt):
+        ki = G["hold_ki_rot"]
+        if ki <= 0.0 or self.meas is None:
+            self.hold_ir[:] = 0.0
+            self.hold_rref = None
+            return rot
+        if self.hold_rref is None or float((rot * self.hold_rref.inv()).magnitude()) > C.GATE["hold_move_tol_rot"]:
+            self.hold_rref, self.hold_rt0 = rot, now
+            self.hold_ir[:] = 0.0
+            return rot
+        if now - self.hold_rt0 >= G["hold_wait"]:                    # the target orientation has stood still
+            e = (rot * self.meas[1].inv()).as_rotvec()
+            if float(np.linalg.norm(e)) < C.GATE["hold_aemax"]:
+                for i in range(3):
+                    if abs(e[i]) > C.GATE["hold_adead"]:
+                        self.hold_ir[i] = float(np.clip(self.hold_ir[i] + ki * e[i] * dt, -C.GATE["hold_amax"], C.GATE["hold_amax"]))
+        out = Rotation.from_rotvec(self.hold_ir) * rot
+        out, _ = toward(self.meas[1], out, G["max_lead_rot"])
+        return out
+
+    def _hold_pos(self, tgt, now, dt):
+        ki = G["hold_ki"]
+        if ki <= 0.0 or self.meas is None:
+            self.hold_i[:] = 0.0
+            self.hold_ref = None
+            return tgt
+        if self.hold_ref is None or float(np.linalg.norm(tgt - self.hold_ref)) > G["hold_move_tol"]:
+            self.hold_ref, self.hold_t0 = tgt.copy(), now          # a new target: restart, forget the old correction
+            self.hold_i[:] = 0.0
+            return tgt
+        if now - self.hold_t0 >= G["hold_wait"]:
+            e = tgt - self.meas[0]
+            if float(np.linalg.norm(e)) < G["hold_emax"]:
+                for i in range(3):
+                    if abs(e[i]) > G["hold_deadband"]:
+                        self.hold_i[i] = float(np.clip(self.hold_i[i] + ki * e[i] * dt, -G["hold_imax"], G["hold_imax"]))
+        out = C.clamp_to_workspace(tgt + self.hold_i)
+        lead = out - self.meas[0]
+        if float(np.linalg.norm(lead)) > G["max_lead_pos"]:
+            out = self.meas[0] + unit(lead) * G["max_lead_pos"]
+        return out
 
     def publish_pose(self, p, r):
         m = PoseStamped()
@@ -739,7 +812,7 @@ class Gate(Node):
             if other:
                 self.trip(f"{', '.join(other)} publishes on /{topic}: that bypasses the gate")
         if self.get_cli.service_is_ready():
-            fut = self.get_cli.call_async(GetParameters.Request(names=K_NAMES))
+            fut = self.get_cli.call_async(GetParameters.Request(names=K_NAMES + [OSC_NAME]))
             fut.add_done_callback(lambda f, vr=vr: self.check_k(f, vr))
 
     def poll_controllers(self):
@@ -759,14 +832,17 @@ class Gate(Node):
 
     def check_k(self, fut, vr):
         try:
-            vals = [v.double_value for v in fut.result().values]
+            res = fut.result().values
+            vals = [v.double_value for v in res[:6]]
+            self.osc = bool(res[6].bool_value) if len(res) > 6 else False
         except Exception:  # noqa: BLE001
             return
         if len(vals) != 6:
             return
         kp, kr = max(vals[:3]), max(vals[3:])
         self.k = (kp, kr)
-        row = "vr" if vr else "scripts"
+        row = "osc" if self.osc else ("vr" if vr else "scripts")
+        self.k_row = row
         cp, cr = C.STIFFNESS_CEILING[row]
         if kp > cp + 1e-6 or kr > cr + 1e-6:
             self.trip(f"stiffness {kp:g}/{kr:g} above the {row} ceiling {cp:g}/{cr:g} (lab_config.STIFFNESS_CEILING)")
@@ -794,7 +870,7 @@ class Gate(Node):
         if self.q is not None and np.any((self.q < RANGE_LO + G["joint_trip_margin"]) | (self.q > RANGE_HI - G["joint_trip_margin"])):
             why.append("a joint is still at its range: bring it back with 08 first")
         if self.k is not None:
-            cp, cr = C.STIFFNESS_CEILING["scripts"]
+            cp, cr = C.STIFFNESS_CEILING[self.k_row]
             if self.k[0] > cp + 1e-6 or self.k[1] > cr + 1e-6:
                 why.append("the stiffness is still above the ceiling")
         for topic in ("target_pose", "target_joint"):
@@ -868,6 +944,10 @@ class Gate(Node):
                  traj_check_ms=self.traj_check_ms)
         if self.meas is not None:
             s["tcp"] = np.round(self.meas[0], 4).tolist()
+        if G["hold_ki"] > 0.0:
+            s["hold_i_mm"] = np.round(self.hold_i * 1000, 2).tolist()
+        if G["hold_ki_rot"] > 0.0:
+            s["hold_i_deg"] = np.round(np.degrees(self.hold_ir), 3).tolist()
         if self.out is not None and self.raw is not None:
             s["out_minus_raw_mm"] = round(float(np.linalg.norm(self.out[0] - self.raw[0])) * 1000, 1)
         self.pub_status.publish(String(data=json.dumps(s)))

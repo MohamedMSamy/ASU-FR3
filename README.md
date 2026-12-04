@@ -23,10 +23,10 @@ Running the CRISP controllers used to mean several repositories, a pixi environm
 ## What was built
 
 - **A reproducible image** pinning CRISP v2.4.1, franka_ros2 v3.0.0 and ROS 2 Jazzy, with a CLI (`./fr3`) over docker compose: start, stop, run, monitor, record, compare, live stiffness changes, URDF export.
-- **MuJoCo models calibrated against the real arm.** Measured on the physical FR3: joint friction, joint inertia, the friction dead band, and how the arm holds poses and follows sine sweeps. Findings along the way:
-  - MuJoCo's friction behaved like a soft constraint and let the arm creep; fixed with `noslip_iterations`, so the sim holds still the way the real arm does.
-  - Per-joint friction and armature fitted to the real measurements.
-  - Hold errors at the side poses: sim 17.5 to 18.3 mm against 17.6 and 18.0 mm on the real arm.
+- **MuJoCo models fitted to the real arm.** Measured on the physical FR3 over several lab days: joint friction (slow ramps, dwell staircases), joint inertia (sine sweeps), the control delay, holds and moving paths. An optimiser then fitted the friction, rotor inertia and damping of all 7 joints against the recorded runs (a fast offline replay of the stack made that practical), with runs held out. Result (default model `v8f`): 196 of 261 checks against the recorded real tests pass (the first model: 178), 69 of 91 joint tests (first model 45). Hold error at 300 / 600 / 900 N/m: 17.1 / 8.8 / 5.9 mm in the sim against 16 to 17 / 8.1 to 8.6 / 4.5 mm on the real arm. Not an exact copy: the sim is more repeatable than the real arm and does not reproduce its static-friction history, and the break-away checks still fail.
+- **A safety gate** between every program and the controllers: workspace from the arm's joint limits, speed and lead limits, whole-trajectory checks before a move, a force trip below the robot's own 20 N reflex.
+- **The custom fin-ray gripper** (`v9f`): the team's TPU fingers, camera holder and D405 in the simulation, the robot description and RViz (`FR3_SCENE=scene_fric_gravcomp_v9f.xml`; the real-arm settings are in the guide).
+- **Two opt-in controller experiments, sim-tested only, off by default:** a hold integrator in the gate (hold error 5.9 to 0.15 mm at 900 N/m) and the controller's OSC mode (better position tracking in the sim, but its orientation hold is not solved yet). Neither has run on the real arm.
 - **Start-up lock.** The simulated arm no longer falls at launch or sags when controllers switch: gravity is on and the simulator compensates it, and the reported torques include gravity like the real arm's.
 - **Gravity guard.** Exactly one party may compensate gravity (the simulator, the controllers or libfranka). The launch refuses any other combination, and refuses a gravity-compensating controllers file on the real arm outright.
 - **Isaac Sim interface.** Joint states in, effort commands out, over named topics, with Cyclone DDS (unicast file included) or Fast DDS, plus a MuJoCo stand-in that plays the part of Isaac Sim for testing our side.
@@ -38,7 +38,7 @@ Running the CRISP controllers used to mean several repositories, a pixi environm
 
 | Mode | State |
 |---|---|
-| `sim` | Works, calibrated. Holds, start-up and gravity match the real arm closely: side holds within 0.7 mm. Not an exact copy: the centre hold ends 4 to 5 mm from the target against 9.6 mm on the real arm, settling is slower (0.14 s against 0.05 s), and the phase of a 9 Hz sine sweep differs by up to 32 degrees. Moving paths (circles, figure-8s) have no real-arm data to compare against yet. |
+| `sim` | Works, fitted to the real arm (see above): holds, start-up, gravity and tracking agree closely on the recorded tests; torques of the wrist joints agree within the measurement noise. Not an exact copy (static-friction history, break-away). The real arm's wrist oscillation at high damping is not reproduced. |
 | `isaac` | Our side is complete (topics, DDS options, gravity handling, stand-in). It has not been run against a real Isaac Sim session yet. Until the Isaac scene stops applying gravity to the robot's bodies, the arm can still fall at launch and sag when controllers switch. |
 | `real` | Tested on a physical FR3 in the lab (holds, dead bands, sweeps, gains). One known fault: a `communication_constraints_violation` right after a homing move finishes, cause not found yet. Whether libfranka already compensates motor friction is also open. Use it with the user stop in your hand, as with any robot code. |
 

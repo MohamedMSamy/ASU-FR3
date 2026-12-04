@@ -8,11 +8,14 @@ setk() {
   kp=$(printf '%.1f' "$1") kr=$(printf '%.1f' "$2")
   # ceilings from lab_config.STIFFNESS_CEILING["scripts"]; if lab_config.py cannot be read (a typo, impossible
   # numbers: it refuses to load) setk refuses too, like everything else, instead of guessing 900/60
-  local py='import lab_config as C; print(*C.STIFFNESS_CEILING["scripts"])'
+  # the OSC mode has its own ceiling row (the gains act on the operational-space mass there)
+  local row=scripts
+  ros2 param get /cartesian_impedance_controller use_operational_space 2>/dev/null | grep -q True && row=osc
+  local py="import lab_config as C; print(*C.STIFFNESS_CEILING['$row'])"
   ceil=$(PYTHONPATH=/ws_override/config:/opt/asu_fr3/config python3 -c "$py" 2>/dev/null) || {
     echo "refusing: config/lab_config.py does not load: $(PYTHONPATH=/ws_override/config:/opt/asu_fr3/config python3 -c "$py" 2>&1 | tail -1)"; return 1; }
   read -r cp cr <<< "$ceil"
-  awk -v p="$kp" -v r="$kr" -v a="$cp" -v b="$cr" 'BEGIN{exit !(p>a || r>b)}' && { echo "refusing: above the stiffness ceiling $cp N/m / $cr Nm/rad (lab_config.py STIFFNESS_CEILING; VR: 30); nothing was changed"; return 1; }
+  awk -v p="$kp" -v r="$kr" -v a="$cp" -v b="$cr" 'BEGIN{exit !(p>a || r>b)}' && { echo "refusing: above the $row stiffness ceiling $cp N/m / $cr Nm/rad (lab_config.py STIFFNESS_CEILING; VR: 30); nothing was changed"; return 1; }
   for a in x y z; do
     ros2 param set /cartesian_impedance_controller task.k_pos_$a "$kp" 2>&1 | grep -q successful || { echo "FAILED to set k_pos_$a (stopping)"; return 1; }
   done
