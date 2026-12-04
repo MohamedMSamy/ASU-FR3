@@ -190,6 +190,8 @@ class Gate(Node):
             self.declare_parameter(k, float(G[k]))
         self.declare_parameter("hold_ki", 0.0)
         self.declare_parameter("hold_ki_rot", 0.0)
+        for k in C.HOLD_RANGE:
+            self.declare_parameter(k, float(G[k]))
         self.hold_i, self.hold_ref, self.hold_t0 = np.zeros(3), None, None
         self.hold_ir, self.hold_rref, self.hold_rt0 = np.zeros(3), None, None
         self.k_row = "scripts"
@@ -271,6 +273,11 @@ class Gate(Node):
                 if not (0.0 <= float(p.value) <= cap + 1e-12):
                     return SetParametersResult(successful=False, reason=f"{p.name} must be in [0, {cap}] (lab_config.GATE)")
                 continue
+            if p.name in C.HOLD_RANGE:
+                lo_, hi_ = C.HOLD_RANGE[p.name]
+                if not (lo_ <= float(p.value) <= hi_):
+                    return SetParametersResult(successful=False, reason=f"{p.name} must be in [{lo_}, {hi_}] (lab_config.HOLD_RANGE)")
+                continue
             if p.name not in TUNABLE:
                 continue
             v = float(p.value)
@@ -283,7 +290,7 @@ class Gate(Node):
                 if float(p.value) == 0.0:
                     (self.hold_i if p.name == "hold_ki" else self.hold_ir)[:] = 0.0
                 self.event("param", f"{p.name} = {float(p.value)}", force=True, level="warn")
-            elif p.name in TUNABLE:
+            elif p.name in C.HOLD_RANGE or p.name in TUNABLE:
                 G[p.name] = float(p.value)
                 self.event("param", f"{p.name} = {float(p.value)}", force=True, level="warn")
         return SetParametersResult(successful=True)
@@ -714,16 +721,16 @@ class Gate(Node):
             self.hold_ir[:] = 0.0
             self.hold_rref = None
             return rot
-        if self.hold_rref is None or float((rot * self.hold_rref.inv()).magnitude()) > C.GATE["hold_move_tol_rot"]:
+        if self.hold_rref is None or float((rot * self.hold_rref.inv()).magnitude()) > G["hold_move_tol_rot"]:
             self.hold_rref, self.hold_rt0 = rot, now
             self.hold_ir[:] = 0.0
             return rot
         if now - self.hold_rt0 >= G["hold_wait"]:                    # the target orientation has stood still
             e = (rot * self.meas[1].inv()).as_rotvec()
-            if float(np.linalg.norm(e)) < C.GATE["hold_aemax"]:
+            if float(np.linalg.norm(e)) < G["hold_aemax"]:
                 for i in range(3):
-                    if abs(e[i]) > C.GATE["hold_adead"]:
-                        self.hold_ir[i] = float(np.clip(self.hold_ir[i] + ki * e[i] * dt, -C.GATE["hold_amax"], C.GATE["hold_amax"]))
+                    if abs(e[i]) > G["hold_adead"]:
+                        self.hold_ir[i] = float(np.clip(self.hold_ir[i] + ki * e[i] * dt, -G["hold_amax"], G["hold_amax"]))
         out = Rotation.from_rotvec(self.hold_ir) * rot
         out, _ = toward(self.meas[1], out, G["max_lead_rot"])
         return out

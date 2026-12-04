@@ -198,11 +198,11 @@ GATE = dict(
     ext_filter_s=0.03,       # s: low-pass on both estimates before the trip test; the raw sim signal spikes for ~10 ms on any first
                              # contact. Franka filters its own estimate too (tau_ext_hat_filtered)
     hold_ki_rot_max=2.0,     # 1/s: the same for the orientation integrator (the gate's ROS parameter hold_ki_rot, default 0 = off)
-    hold_amax=0.05,          # rad: the most the orientation integrator may turn the target, about each axis (2.9 degrees)
+    hold_amax=0.15,          # rad: the most the orientation integrator may turn the target, about each axis (8.6 degrees)
     hold_adead=3e-4,         # rad: no integration of orientation errors below this (0.017 degrees)
     hold_aemax=0.3,          # rad: the orientation integrator runs only while the hand is closer than this to the target orientation
     hold_move_tol_rot=0.01,  # rad: a target orientation that turns more than this resets the orientation integrator
-    hold_ki_max=2.0,         # 1/s: the largest hold-integrator gain that can be set (the gate's ROS parameter hold_ki, 0 = off, default off)
+    hold_ki_max=2.0,          # 1/s: the largest hold-integrator gain that can be set (the gate's ROS parameter hold_ki, 0 = off, default off)
     hold_imax=0.01,          # m: the most the integrator may shift the target, per axis
     hold_wait=0.3,           # s: the target must have stood still this long before the integrator runs
     hold_emax=0.03,          # m: the integrator runs only while the hand is closer than this to the target (a hold, not a move)
@@ -211,6 +211,20 @@ GATE = dict(
     pose_max_age=0.10,       # s: no fresh measured pose -> HOLD (nothing new forwarded)
     safe_stiffness=(300.0, 15.0),  # set on every TRIP (calms an oscillating controller)
     vr_node_pattern="vr",    # a publisher whose node name contains this is treated as VR (ceiling "vr")
+)
+
+# The hold integrator's tuning values are ROS parameters of the gate (`ros2 param set /safety_gate hold_imax 0.02`), free inside these ranges
+# (lo, hi); the GATE values above are the defaults. A value outside its range is refused. The gains (hold_ki, hold_ki_rot) have their own caps above.
+HOLD_RANGE = dict(
+    hold_imax=(0.0005, 0.03),        # m: position correction per axis
+    hold_amax=(0.005, 0.30),         # rad: orientation correction per axis
+    hold_deadband=(0.0, 0.002),      # m
+    hold_adead=(0.0, 0.01),          # rad
+    hold_wait=(0.05, 3.0),           # s
+    hold_emax=(0.005, 0.06),         # m
+    hold_aemax=(0.05, 0.5),          # rad
+    hold_move_tol=(0.0002, 0.02),    # m
+    hold_move_tol_rot=(0.001, 0.1),  # rad
 )
 
 LIMITS = {
@@ -325,6 +339,9 @@ def _check_limits():
         bad.append(f"GATE['force_trip'] {GATE['force_trip']} must be in (0, {REFLEX_FORCE}): the gate must trip before the real arm's reflex")
     if not 0.0 < GATE["ext_torque_trip"] < REFLEX_TORQUE:
         bad.append(f"GATE['ext_torque_trip'] {GATE['ext_torque_trip']} must be in (0, {REFLEX_TORQUE})")
+    for k, (lo_, hi_) in HOLD_RANGE.items():
+        if not lo_ <= GATE[k] <= hi_:
+            bad.append(f"GATE['{k}'] {GATE[k]} must be inside HOLD_RANGE {lo_}..{hi_}")
     if not 0.0 < GATE["joint_speed_fraction"] <= 1.0:
         bad.append(f"GATE['joint_speed_fraction'] {GATE['joint_speed_fraction']} must be in (0, 1]")
     lo, hi = np.asarray(HEAT_GUARD["joint_lower"]), np.asarray(HEAT_GUARD["joint_upper"])

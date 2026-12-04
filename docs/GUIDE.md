@@ -617,7 +617,29 @@ RViz (`--rviz`) draws the workspace as a wireframe, green, red while TRIPPED, wi
 ./fr3 ros2 mujoco param set /safety_gate hold_ki 0.0      # off again
 ./fr3 gate mujoco status                                  # `hold_i_mm` shows the correction while it is on
 ```
-The gain is capped at 2.0 (`GATE["hold_ki_max"]` in `config/lab_config.py`, a larger value is refused). It integrates only while the target has stood still for 0.3 s and the hand is within 30 mm of it; the correction is limited to 10 mm per axis (`hold_imax`), errors under 0.05 mm are ignored, a target that moves more than 2 mm resets it, and the result stays inside the workspace and the lead limit. It needs a target that is published continuously (a script, VR or the dead-band tests do; after a script exits the gate holds the last target and the integrator stops). **It corrects position only; an orientation version exists (`hold_ki_rot`, same cap 2.0, off by default, correction limited to 2.9 degrees, `hold_i_deg` in the status) but is not tested yet.** Sim result (v8f, hold error against the target): 900 N/m 5.9 -> 0.15 mm, 600 N/m 8.8 -> 0.16 mm within 8 s with Ki 0.5 (Ki 1.0 is faster with more early overshoot); at 300 N/m the correction cap limits it (17 -> 3 to 5 mm).
+The gain is capped at 2.0 (`GATE["hold_ki_max"]` in `config/lab_config.py`, a larger value is refused). It integrates only while the target has stood still for 0.3 s and the hand is within 30 mm of it; the correction is limited to 10 mm per axis (`hold_imax`), errors under 0.05 mm are ignored (`hold_deadband`), a target that moves more than 2 mm resets it (`hold_move_tol`), and the result stays inside the workspace and the lead limit. It needs a target that is published continuously (a script, VR or the dead-band tests do; after a script exits the gate holds the last target and the integrator stops). **An orientation version, `hold_ki_rot` (same gain cap 2.0, off by default, correction limited to 8.6 degrees per axis by `hold_amax`, `hold_i_deg` in the status), works the same way.** With both on (0.5 and 0.5), the hold orientation error at 900 N/m goes from 1.6 to 0.2 degrees in the sim (position 6.0 to 0.25 mm). Sim result (v8f, hold error against the target): 900 N/m 5.9 -> 0.15 mm, 600 N/m 8.8 -> 0.16 mm within 8 s with Ki 0.5 (Ki 1.0 is faster with more early overshoot);  At 300 N/m the 10 mm cap limits it (17 -> 3 to 5 mm); with `hold_imax` 25 mm it reaches 0.1 mm.
+
+**Tuning values are live parameters** (`ros2 param set /safety_gate <name> <value>`, each refused outside its range in `HOLD_RANGE`, `config/lab_config.py`; the `GATE` values are the defaults):
+
+| Parameter | Default | Range | What it does; when to change it |
+|---|---|---|---|
+| `hold_ki`, `hold_ki_rot` | 0 (off) | 0 to 2 | integrator gain (1/s), position and orientation; see the table below |
+| `hold_imax` | 0.01 m | 0.0005 to 0.03 | most the position correction may shift the target per axis; raise it at soft stiffness (about 17 mm needed at 300 N/m) |
+| `hold_amax` | 0.15 rad | 0.005 to 0.3 | the same for orientation |
+| `hold_deadband`, `hold_adead` | 5e-5 m, 3e-4 rad | 0 to 0.002, 0 to 0.01 | errors below this are not integrated (stick-slip hunting) |
+| `hold_wait` | 0.3 s | 0.05 to 3 | the target must have stood still this long before integrating; lower it for a search that moves in small steps |
+| `hold_emax`, `hold_aemax` | 0.03 m, 0.3 rad | 0.005 to 0.06, 0.05 to 0.5 | integrate only while the hand is this close to the target |
+| `hold_move_tol`, `hold_move_tol_rot` | 0.002 m, 0.01 rad | 0.0002 to 0.02, 0.001 to 0.1 | a target that moves more than this restarts the integrator; a search whose steps are smaller than this keeps the old correction, larger resets it |
+
+Gain against settling (sim, v8f, hold error against the target; time to get under 1 mm / 0.25 mm, overshoot past the target):
+
+| Stiffness | Ki 0.5 | Ki 1 | Ki 2 | Ki 4 | Ki 8 |
+|---|---|---|---|---|---|
+| 900 N/m | 4.3 s / 7.0 s, 0.1 mm | 2.3 s / 3.5 s, 0.1 mm | **1.3 s / 1.8 s, 0.1 mm** | 0.8 s / 4.8 s, 1.5 mm | 2.0 s / 4.8 s, 2.7 mm |
+| 600 N/m | 5.0 s / 7.8 s, 0.1 mm | 2.8 s / 4.0 s, 0.2 mm | 1.3 s / 13.5 s, 0.4 mm | 3.3 s / 8.0 s, 3.1 mm | 2.8 s / 9.3 s, 4.5 mm |
+| 300 N/m (`hold_imax` 25 mm) | 6.3 s / 9.0 s, 0.1 mm | **3.8 s / 4.5 s, 0.2 mm** | 5.3 s / never, 3.5 mm | 5.3 s / 20 s, 9.9 mm | n/a |
+
+The usable gain falls with the stiffness: up to about 2 at 900 N/m, about 1 at 600, about 1 at 300 N/m. Above that the integrator winds up while the joints stick, then they break away and the hand overshoots and rings; the cap of 2.0 sits at that edge. The sim is repeatable where the real arm is not, so treat these as the shape of the curve, not as the real numbers.
 
 *OSC (operational-space control).* The controller's mass-normalised mode (`use_operational_space`), off in every shipped config. Switch it on and off live, or start the stack with it on:
 ```bash
@@ -625,7 +647,7 @@ The gain is capped at 2.0 (`GATE["hold_ki_max"]` in `config/lab_config.py`, a la
 CONTROLLERS_FILE=controllers_osc_test.yaml ./fr3 up mujoco                                  # or start the stack with it on
 ```
 In OSC the gains act on the operational-space mass, so the same numbers are NOT the same stiffness. In the simulation (v8f, same gain numbers) it is stable at 300/15, 600/20 and 900/30, holds position better (hold error 17.1 -> 3.4 mm at 300 N/m, 5.9 -> 1.5 mm at 900 N/m) and tracks paths better (circle rms 19.5 -> 7.9 mm); with the hold integrator on top the hold error is about 0.1 mm. Its limits:
-- **Orientation holds are weaker than without OSC.** The controller clamps `k_rot` at `variable_max_stiffness.rotational` (60; the parameter's own bound is 100, and the log prints "clamping" when you ask for more), and in OSC the yaw stiffness is `k_rot` times the yaw mass (about 0.055 kg m^2), so the most you can get is about 5.5 N m/rad. At 900 N/m the hold orientation error is 4.5 degrees at `k_rot` 100, against 1.6 degrees for the standard controller at `k_rot` 30. Do not use OSC where a held orientation matters (for example a spiral search).
+- **Orientation holds are weaker than without OSC, until the orientation integrator is on.** The controller clamps `k_rot` at `variable_max_stiffness.rotational` (60; the parameter's own bound is 100, and the log prints "clamping" when you ask for more), and in OSC the yaw stiffness is `k_rot` times the yaw mass (about 0.055 kg m^2), so the most you get is about 5.5 N m/rad. At 900 N/m the hold orientation error is 4.5 degrees at `k_rot` 100, against 1.6 degrees for the standard controller at `k_rot` 30. With `hold_ki` 0.5 and `hold_ki_rot` 2.0 on top, the sim holds 0.2 degrees and 0.2 mm in OSC as well.
 - **It needs the rotor inertia in the controller's model.** The controller builds its model from the URDF, which has none; with the stock inertials the yaw loop does not respond at all. The rotor inertia of each joint is therefore added to its link's inertia by default (`models/fr3_inertials_armature.yaml`; `FR3_ARMATURE_INERTIALS=0` turns it off). It does not change the standard controller's behaviour.
 - While OSC is on, the gate checks the stiffness against its own ceiling row (`STIFFNESS_CEILING["osc"]`: 900 N/m and 100 N m/rad) and `./fr3 setk` follows it.
 - It has not been tried on the real arm.
