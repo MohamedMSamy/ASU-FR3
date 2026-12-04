@@ -445,11 +445,13 @@ Commands:
 ./fr3 run 15
 ./fr3 run 15 --xyz 0.45 0 0.35 --activate
 ./fr3 run 15 --xyz 0.45 0 0.35 --down --yaw 20 --duration 10
+./fr3 run 15 --xyz 0.45 0 0.35 --activate --keep         # keeps publishing until Ctrl+C: the hold integrator runs
 ./fr3 run real 15 --xyz 0.45 0 0.35 --activate --lin-speed 0.03
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
+| `--keep` | off | keep publishing the final target until Ctrl+C. Without it the script publishes for `--secs` and exits, and the gate then holds the last target (`HOLD`, "no target input"), which holds the pose but stops the hold integrator; with it the integrator keeps running |
 | `--xyz X Y Z` | current position | target position (m, base frame) |
 | `--down` | off | hand straight down (with `--yaw`); otherwise the current orientation is kept |
 | `--yaw D` | 0 | degrees about the vertical, only with `--down` |

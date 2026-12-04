@@ -12,6 +12,7 @@ be somewhere old.  This script publishes the target you want, for one second (th
   ./fr3 run 15_set_target.py --xyz 0.45 0 0.35 --duration 10      # take exactly 10 s (speeds follow from it)
   ./fr3 run 15_set_target.py --xyz 0.45 0 0.35 --activate         # also switch to the Cartesian controller first
   ./fr3 run 15_set_target.py --xyz 0.45 0 0.35 --instant          # NO ramp: one jump of the target (the arm may snap)
+  ./fr3 run 15_set_target.py --xyz 0.45 0 0.35 --activate --keep   # keep publishing the target until Ctrl+C (the gate's hold integrator needs this)
   ./fr3 run real 15_set_target.py --xyz 0.45 0 0.35 --activate --lin-speed 0.03
 
 The target MOVES to the goal smoothly (default speeds from lab_config.py, --lin-speed / --ang-speed or --duration to change them;
@@ -19,6 +20,9 @@ the cap max_lin_speed and the safety box still apply). The ramp starts at the cu
 active the arm follows; if it is not, nothing moves now and the latched target simply ends at the goal. --activate switches to
 the Cartesian controller at the CURRENT pose first (no jump), then ramps. --instant skips the ramp and warns when the goal is
 more than 2 cm / 3 deg away. --dry-run prints the plan only.
+Without --keep the target is published for --secs seconds and the script exits; the safety gate then goes to HOLD ("no target input") and keeps the
+last target, which is enough to hold a pose but stops the gate's hold integrator (it only runs while a target keeps arriving). --keep repeats the
+final target until Ctrl+C (then it exits cleanly and the gate holds the last target as before).
 Do not run it next to another script that publishes targets (09_rviz_goal.py): CRISP ignores a topic with two publishers.
 """
 import argparse
@@ -38,6 +42,7 @@ def main() -> None:
     ap.add_argument("--duration", type=float, default=None, help="seconds for the move (overrides --lin-speed/--ang-speed)")
     ap.add_argument("--activate", action="store_true", help="switch to the Cartesian controller and ramp to the target")
     ap.add_argument("--secs", type=float, default=1.0, help="how long to repeat the target message")
+    ap.add_argument("--keep", action="store_true", help="keep publishing the final target until Ctrl+C (for the gate's hold integrator)")
     ap.add_argument("--dry-run", action="store_true", help="print only, publish nothing")
     L.add_common_args(ap, controller_switch=False)
     a = ap.parse_args()
@@ -66,6 +71,13 @@ def main() -> None:
             L.ensure_controller(r, C.CARTESIAN_CONTROLLER)        # holds the CURRENT pose first, so no jump
         if a.instant:
             L.settle_target(r, goal, a.secs)
+            if a.keep:
+                print("[lab] --keep: publishing the target until Ctrl+C")
+                try:
+                    while True:
+                        L.settle_target(r, goal, 1.0)
+                except KeyboardInterrupt:
+                    print("\n[lab] stopped: the gate holds the last target.")
             print("[lab] target published at once. " + (
                 f"WARNING: it is {dp:.1f} cm / {dr:.1f} deg from the TCP: an active Cartesian controller snaps there (clipped at 10 cm)."
                 if dp > 2 or dr > 3 else "It matches the TCP."))
@@ -78,6 +90,13 @@ def main() -> None:
         L.settle_target(r, goal, a.secs)
         print(f"[lab] target moved to the goal in {T:.1f} s ({lin * 100:.1f} cm/s) and held." + (
             "" if a.activate else " (nothing moves unless the Cartesian controller is active; it will hold this target.)"))
+        if a.keep:
+            print("[lab] --keep: publishing the target until Ctrl+C")
+            try:
+                while True:
+                    L.settle_target(r, goal, 1.0)
+            except KeyboardInterrupt:
+                print("\n[lab] stopped: the gate holds the last target.")
     except L.GateTripped as exc:
         print(f"\n[lab] STOPPED: {exc}")
         raise SystemExit(3) from None
